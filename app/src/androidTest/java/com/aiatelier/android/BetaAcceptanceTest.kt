@@ -30,8 +30,8 @@ class BetaAcceptanceTest {
         for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
             assertEquals("Import photo", label("en", mode, R.string.import_photo))
             assertEquals("Nhập ảnh", label("vi", mode, R.string.import_photo))
-            assertEquals("Enhance 2×", label("en", mode, R.string.ai_enhance))
-            assertEquals("Cải thiện ảnh 2×", label("vi", mode, R.string.ai_enhance))
+            assertEquals("Upscale 3×", label("en", mode, R.string.ai_enhance))
+            assertEquals("Tăng độ phân giải 3×", label("vi", mode, R.string.ai_enhance))
         }
     }
 

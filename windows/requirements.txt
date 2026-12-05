@@ -1,2 +1,0 @@
-cryptography>=42,<50
-qrcode>=7.4,<9

@@ -79,15 +79,25 @@ internal class StudioStore(private val context: Context) {
 
     fun importAi(file: File): Draft = importImage { file.inputStream() }
 
-    fun prepareAi(draft: Draft, file: File) {
-        val original = decode(draft, 4096, 4_194_304).bitmap
+    fun offlineFile(): File {
+        val directory = File(context.cacheDir, "offline-ai").apply { mkdirs() }
+        return File.createTempFile("result-", ".png", directory)
+    }
+
+    fun enhanceOffline(draft: Draft, file: File, progress: (Int, Int) -> Unit): OfflineResult {
+        val original = decode(draft, 2048, minOf(1_000_000L, Runtime.getRuntime().maxMemory() / 100)).bitmap
         try {
             val edited = renderEdits(original, draft.history.current)
             try {
-                file.outputStream().use { out ->
-                    if (!edited.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Unable to encode input")
+                val enhanced = OfflineUpscaler(context).upscale(edited, progress)
+                try {
+                    file.outputStream().use { out ->
+                        if (!enhanced.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Unable to encode input")
+                    }
+                    return OfflineResult(smallPreview(edited), smallPreview(enhanced), file, enhanced.width, enhanced.height)
+                } finally {
+                    enhanced.recycle()
                 }
-                if (file.length() > 20L * 1024 * 1024) throw ImageLimit()
             } finally {
                 if (edited !== original) edited.recycle()
             }
@@ -96,7 +106,14 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
-    fun aiPreview(file: File): Bitmap = decodeFile(file, 1600, 2_560_000).bitmap
+    private fun smallPreview(bitmap: Bitmap): Bitmap {
+        val factor = minOf(1f, 1200f / maxOf(bitmap.width, bitmap.height))
+        val preview = Bitmap.createScaledBitmap(
+            bitmap, (bitmap.width * factor).roundToInt().coerceAtLeast(1),
+            (bitmap.height * factor).roundToInt().coerceAtLeast(1), true,
+        )
+        return if (preview !== bitmap) preview else checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false))
+    }
 
     private fun importImage(open: () -> java.io.InputStream): Draft {
         val draft = Draft(UUID.randomUUID().toString())

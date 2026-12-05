@@ -24,7 +24,7 @@ jobs:
       contents: write
       actions: read
     env:
-      BETA_TAG: v0.1.0-beta.1
+      BETA_TAG: v0.1.0-beta.2
     steps:
       - uses: actions/checkout@v6
       - name: Confirm the exact commit passed Android CI
@@ -61,7 +61,7 @@ jobs:
           apk="dist/ai-atelier-$BETA_TAG.apk"
           bash scripts/sign-beta.sh app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" |
-            grep -F "package: name='com.aiatelier.android' versionCode='2' versionName='${BETA_TAG#v}'"
+            grep -F "package: name='com.aiatelier.android' versionCode='3' versionName='${BETA_TAG#v}'"
           (cd dist && sha256sum --check "ai-atelier-$BETA_TAG.apk.sha256")
       - name: Create GitHub prerelease draft
         env:

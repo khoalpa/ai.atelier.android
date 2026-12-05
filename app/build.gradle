@@ -12,8 +12,8 @@ android {
         minSdk = 26
         targetSdk = 36
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode = 2
-        versionName = '0.1.0-beta.1'
+        versionCode = 3
+        versionName = '0.1.0-beta.2'
     }
 
     buildFeatures {
@@ -28,7 +28,28 @@ dependencies {
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test:core:1.6.1'
-    implementation 'androidx.work:work-runtime-ktx:2.10.0'
-    implementation 'com.google.zxing:core:3.5.3'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
     testImplementation 'junit:junit:4.13.2'
 }
+
+def modelAssets = layout.buildDirectory.dir('generated/espcn')
+def prepareEspcn = tasks.register('prepareEspcn') {
+    def checksum = '85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e'
+    def modelUrl = 'https://huggingface.co/onnxmodelzoo/super-resolution-10/resolve/395472c/super-resolution-10.onnx'
+    inputs.property('sha256', checksum)
+    inputs.property('url', modelUrl)
+    outputs.file(modelAssets.map { it.file('espcn-x3.onnx') })
+    doLast {
+        def output = modelAssets.get().file('espcn-x3.onnx').asFile
+        def connection = URI.create(modelUrl).toURL().openConnection()
+        connection.connectTimeout = 20000
+        connection.readTimeout = 20000
+        byte[] bytes = connection.inputStream.withCloseable { it.readNBytes(250000) }
+        def actual = java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()
+        if (actual != checksum) throw new GradleException('ESPCN model checksum mismatch')
+        output.parentFile.mkdirs()
+        output.bytes = bytes
+    }
+}
+android.sourceSets.main.assets.srcDir(modelAssets)
+tasks.named('preBuild').configure { dependsOn(prepareEspcn) }

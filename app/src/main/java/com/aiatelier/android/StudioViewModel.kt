@@ -8,12 +8,20 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val store = StudioStore(app)
+    private var offlineJob: Job? = null
+    var offlineResult by mutableStateOf<OfflineResult?>(null)
+        private set
+    var offlineProgress by mutableStateOf<Pair<Int, Int>?>(null)
+        private set
     var drafts by mutableStateOf(emptyList<Draft>())
         private set
     var selected by mutableStateOf<Draft?>(null)
@@ -37,10 +45,57 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         open(draft)
     }
 
-    fun applyAi(file: java.io.File) = work {
-        val draft = withContext(Dispatchers.IO) { store.importAi(file) }
+    fun enhanceOffline(draft: Draft) {
+        if (busy) return
+        discardOffline()
+        busy = true
+        offlineJob = viewModelScope.launch {
+            var file: java.io.File? = null
+            try {
+                val candidate = withContext(Dispatchers.Default) {
+                    val context = coroutineContext
+                    val output = store.offlineFile()
+                    file = output
+                    store.enhanceOffline(draft, output) { done, total ->
+                        context.ensureActive()
+                        Snapshot.withMutableSnapshot { offlineProgress = done to total }
+                    }
+                }
+                offlineResult = candidate
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: OutOfMemoryError) {
+                message = R.string.image_limit
+            } catch (_: Exception) {
+                message = R.string.operation_failed
+            } finally {
+                if (offlineResult == null) file?.delete()
+                offlineProgress = null
+                busy = false
+            }
+        }
+    }
+
+    fun cancelOffline() { offlineJob?.cancel() }
+
+    fun discardOffline() {
+        cancelOffline()
+        offlineResult?.file?.delete()
+        offlineResult = null
+    }
+
+    fun applyOffline(onApplied: () -> Unit) = work {
+        val current = offlineResult ?: return@work
+        val draft = withContext(Dispatchers.IO) { store.importAi(current.file) }
         drafts = listOf(draft) + drafts
         open(draft)
+        discardOffline()
+        onApplied()
+    }
+
+    override fun onCleared() {
+        discardOffline()
+        super.onCleared()
     }
 
     fun update(history: History) {

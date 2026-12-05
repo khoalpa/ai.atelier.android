@@ -38,21 +38,20 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val studio by viewModels<StudioViewModel>()
-    private val ai by viewModels<AiViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colors) { Atelier(studio, ai) }
+            MaterialTheme(colorScheme = colors) { Atelier(studio) }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Atelier(studio: StudioViewModel, ai: AiViewModel) {
+private fun Atelier(studio: StudioViewModel) {
     var aiOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val draft = studio.selected
@@ -80,7 +79,8 @@ private fun Atelier(studio: StudioViewModel, ai: AiViewModel) {
     }
     BackHandler(enabled = aiOpen || draft != null) {
         if (aiOpen) {
-            if (ai.candidate != null) ai.closeReview() else aiOpen = false
+            studio.discardOffline()
+            aiOpen = false
         } else if (!studio.busy) studio.close()
     }
 
@@ -94,7 +94,7 @@ private fun Atelier(studio: StudioViewModel, ai: AiViewModel) {
                     else -> R.string.studio
                 })) },
                 navigationIcon = {
-                    if (aiOpen) TextButton(onClick = { ai.closeReview(); aiOpen = false }) {
+                    if (aiOpen) TextButton(onClick = { studio.discardOffline(); aiOpen = false }) {
                         Text(stringResource(if (draft == null) R.string.library else R.string.studio))
                     } else if (draft != null) TextButton(onClick = studio::close, enabled = !studio.busy) {
                         Text(stringResource(R.string.library))
@@ -115,9 +115,8 @@ private fun Atelier(studio: StudioViewModel, ai: AiViewModel) {
         Column(Modifier.fillMaxSize().padding(insets)) {
             if (studio.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (aiOpen) {
-                AiScreen(ai, draft) { file ->
-                    aiOpen = false
-                    studio.applyAi(file)
+                OfflineScreen(studio, draft) {
+                    studio.applyOffline { aiOpen = false }
                 }
             } else if (draft == null) {
                 Library(studio)
