@@ -52,6 +52,8 @@ internal class AiJobs(private val context: Context) {
         vault.clear()
     }
 
+    fun forget() = vault.clear()
+
     fun capabilities(): JSONObject = MobileClient(peer() ?: throw IOException("Not paired")).json("/v1/capabilities")
 
     fun submit(draft: Draft) {

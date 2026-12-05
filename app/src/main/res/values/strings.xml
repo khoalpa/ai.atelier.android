@@ -60,4 +60,6 @@
     <string name="ai_apply_new">Save as new draft</string>
     <string name="ai_confirm">Send the edited photo to the paired Windows computer over Wi-Fi? Large photos are resized to at most 4 MP before upload.</string>
     <string name="ai_send">Send photo</string>
+    <string name="ai_forget">Forget on this phone</string>
+    <string name="ai_forget_detail">Windows is offline. The phone will forget this session. Revoke it on Windows when the bridge is available.</string>
 </resources>

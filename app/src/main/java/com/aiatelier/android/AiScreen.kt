@@ -107,6 +107,12 @@ internal class AiViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    fun forget() = launch {
+        withContext(Dispatchers.IO) { jobs.forget() }
+        candidate = null
+        refresh()
+    }
+
     fun submit(draft: Draft) = launch {
         withContext(Dispatchers.IO) { jobs.submit(draft) }
         refresh()
@@ -155,6 +161,7 @@ internal fun AiScreen(ai: AiViewModel, draft: Draft?, onApply: (File) -> Unit) {
     var invite by remember { mutableStateOf("") }
     var qrError by remember { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
+    var forgetting by remember { mutableStateOf(false) }
     var before by remember { mutableStateOf(false) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
         if (bitmap != null) {
@@ -226,6 +233,9 @@ internal fun AiScreen(ai: AiViewModel, draft: Draft?, onApply: (File) -> Unit) {
             item {
                 ai.availability?.let { Text(stringResource(it), style = MaterialTheme.typography.titleMedium) }
                 Text(ai.connection?.origin.orEmpty())
+                if (ai.availability == R.string.ai_disconnected) TextButton(enabled = !ai.busy, onClick = { forgetting = true }) {
+                    Text(stringResource(R.string.ai_forget))
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (draft != null) Button(
                         enabled = !ai.busy && ai.availability == R.string.ai_ready,
@@ -266,6 +276,14 @@ internal fun AiScreen(ai: AiViewModel, draft: Draft?, onApply: (File) -> Unit) {
             }
         }
     }
+
+    if (forgetting) AlertDialog(
+        onDismissRequest = { forgetting = false },
+        title = { Text(stringResource(R.string.ai_forget)) },
+        text = { Text(stringResource(R.string.ai_forget_detail)) },
+        confirmButton = { Button(onClick = { forgetting = false; ai.forget() }) { Text(stringResource(R.string.ai_forget)) } },
+        dismissButton = { TextButton(onClick = { forgetting = false }) { Text(stringResource(R.string.cancel)) } },
+    )
 
     if (sending && draft != null) AlertDialog(
         onDismissRequest = { sending = false },

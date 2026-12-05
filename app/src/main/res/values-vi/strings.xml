@@ -59,4 +59,6 @@
     <string name="ai_apply_new">Lưu thành bản nháp mới</string>
     <string name="ai_confirm">Gửi ảnh đã chỉnh qua Wi-Fi đến máy Windows đã ghép nối? Ảnh lớn được giảm xuống tối đa 4 MP trước khi gửi.</string>
     <string name="ai_send">Gửi ảnh</string>
+    <string name="ai_forget">Quên kết nối trên điện thoại</string>
+    <string name="ai_forget_detail">Điện thoại sẽ xóa thông tin phiên này. Hãy thu hồi phiên trên Windows khi cầu nối hoạt động lại.</string>
 </resources>

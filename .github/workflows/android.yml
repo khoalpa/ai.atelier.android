@@ -43,6 +43,10 @@ jobs:
         with:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
       - uses: gradle/actions/setup-gradle@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r windows/requirements.txt
       - name: Enable emulator acceleration
         run: sudo chmod a+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
@@ -50,7 +54,7 @@ jobs:
           api-level: 36
           arch: x86_64
           disable-animations: true
-          script: bash ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          script: bash windows/android_contract.sh
 
   windows-bridge:
     runs-on: windows-latest

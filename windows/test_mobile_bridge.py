@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import ssl
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -104,5 +105,19 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(0, self.desktop.enqueued)
 
 
+def fixture(directory):
+    directory = Path(directory)
+    code = "fixture" + "0" * 25
+    bridge = Bridge(directory, DesktopFixture(), code)
+    tls, pin = certificate(directory, ipaddress.IPv4Address("127.0.0.1"))
+    with Server(("127.0.0.1", 17443), bridge, tls) as server:
+        threading.Thread(target=bridge.worker, daemon=True).start()
+        print(f"https://127.0.0.1:17443#{pin}.{code}", flush=True)
+        server.serve_forever()
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--fixture":
+        fixture(sys.argv[2])
+    else:
+        unittest.main()
