@@ -23,7 +23,9 @@ jobs:
         with:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
       - name: Build, test and lint
-        run: bash ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+        run: bash ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+      - name: Verify release signing with a disposable CI key
+        run: bash scripts/check-beta-signing.sh
       - uses: actions/upload-artifact@v6
         with:
           name: ai-atelier-debug
@@ -32,6 +34,10 @@ jobs:
 
   emulator:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 36]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
@@ -51,7 +57,7 @@ jobs:
         run: sudo chmod a+rw /dev/kvm
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 36
+          api-level: ${{ matrix.api }}
           arch: x86_64
           disable-animations: true
           script: bash windows/android_contract.sh

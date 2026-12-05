@@ -18,3 +18,5 @@ test -s "$bridge_dir/invite"
 adb reverse tcp:17443 tcp:17443
 bash ./gradlew --no-daemon :app:connectedDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.bridgeInvite=$(head -n 1 "$bridge_dir/invite")"
+
+adb logcat -d -s AtelierBeta:I '*:S'
