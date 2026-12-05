@@ -56,6 +56,5 @@ def prepareEspcn = tasks.register('prepareEspcn', PrepareEspcn) {
     modelUrl.set('https://huggingface.co/onnxmodelzoo/super-resolution-10/resolve/395472c/super-resolution-10.onnx')
     outputDirectory.set(layout.buildDirectory.dir('generated/espcn'))
 }
-androidComponents.onVariants { variant ->
-    variant.sources.assets.addGeneratedSourceDirectory(prepareEspcn) { task -> task.outputDirectory }
-}
+android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir('generated/espcn').get().asFile)
+tasks.named('preBuild').configure { dependsOn(prepareEspcn) }
