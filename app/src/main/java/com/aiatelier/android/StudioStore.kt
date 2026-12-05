@@ -94,7 +94,8 @@ internal class StudioStore(private val context: Context) {
                     file.outputStream().use { out ->
                         if (!enhanced.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Unable to encode input")
                     }
-                    return OfflineResult(smallPreview(edited), smallPreview(enhanced), file, enhanced.width, enhanced.height)
+                    return OfflineResult(checkNotNull(edited.copy(Bitmap.Config.ARGB_8888, false)),
+                        smallPreview(enhanced), file, enhanced.width, enhanced.height)
                 } finally {
                     enhanced.recycle()
                 }
