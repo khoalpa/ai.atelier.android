@@ -56,4 +56,4 @@ jobs:
           api-level: ${{ matrix.api }}
           arch: x86_64
           disable-animations: true
-          script: adb shell svc wifi disable && adb shell svc data disable && bash ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          script: bash ./gradlew --no-daemon :app:connectedDebugAndroidTest
