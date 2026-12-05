@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name" translatable="false">AI Atelier</string>
+    <string name="studio_status">Photo editing will be available in the next milestone.</string>
+</resources>

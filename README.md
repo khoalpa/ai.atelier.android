@@ -4,6 +4,12 @@ Kế hoạch xây dựng · 05/12/2026
 
 AI Atelier Android là studio chỉnh ảnh trên điện thoại. Người dùng có thể nhập, chỉnh và xuất ảnh ngoại tuyến. Khi ghép nối với AI Atelier trên Windows, họ có thể gửi tác vụ AI, theo dõi tiến độ, so sánh kết quả và lưu phương án đã chọn. Bản phát hành đầu tiên đi theo mô hình này để tận dụng các pipeline AI đã có trên máy Windows.
 
+## Nền tảng Android
+
+Mở thư mục dự án trong Android Studio với JDK 21 và Android SDK 36. Chạy kiểm tra trên Windows bằng `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`.
+
+Xem [cấu hình và biên bản M0](docs/M0.md).
+
 ## Nguồn tham chiếu
 
 Kế hoạch tham chiếu [AI Atelier Windows 3.0.0](https://github.com/khoalpa/ai.atelier/tree/f27c665) tại commit `f27c665` của bản sao ở `D:\project\ai.atelier`. Luồng Studio hiện tại là chọn ảnh → chọn công cụ → tạo phương án → so sánh → xuất. `packages/editor-core` là tham chiếu cho mô hình tài liệu và xuất ảnh, `packages/contracts` cho loại và trạng thái tác vụ, `apps/local-api` cho thư viện và hàng đợi bền vững, `services/ai` cho pipeline và quản lý GPU. Mọi thay đổi phía Windows được thực hiện trong kho Windows và kiểm thử tương thích với giao diện desktop.
