@@ -10,8 +10,10 @@ import org.junit.Test
 class OfflineUpscalerTest {
     @Test fun bundledModelUpscalesAcrossTileBoundariesWithoutNetworkPermission() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertFalse(context.checkSelfPermission(android.Manifest.permission.INTERNET) ==
-            android.content.pm.PackageManager.PERMISSION_GRANTED)
+        val declaredPermissions = context.packageManager.getPackageInfo(
+            context.packageName, android.content.pm.PackageManager.GET_PERMISSIONS,
+        ).requestedPermissions.orEmpty()
+        assertFalse(android.Manifest.permission.INTERNET in declaredPermissions)
         val input = Bitmap.createBitmap(209, 24, Bitmap.Config.ARGB_8888)
         try {
             input.eraseColor(Color.rgb(60, 100, 140))
