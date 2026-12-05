@@ -32,24 +32,30 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
 }
 
-def modelAssets = layout.buildDirectory.dir('generated/espcn')
-def prepareEspcn = tasks.register('prepareEspcn') {
-    def checksum = '85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e'
-    def modelUrl = 'https://huggingface.co/onnxmodelzoo/super-resolution-10/resolve/395472c/super-resolution-10.onnx'
-    inputs.property('sha256', checksum)
-    inputs.property('url', modelUrl)
-    outputs.file(modelAssets.map { it.file('espcn-x3.onnx') })
-    doLast {
-        def output = modelAssets.get().file('espcn-x3.onnx').asFile
-        def connection = URI.create(modelUrl).toURL().openConnection()
+abstract class PrepareEspcn extends DefaultTask {
+    @Input abstract Property<String> getChecksum()
+    @Input abstract Property<String> getModelUrl()
+    @OutputDirectory abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void download() {
+        def connection = URI.create(modelUrl.get()).toURL().openConnection()
         connection.connectTimeout = 20000
         connection.readTimeout = 20000
         byte[] bytes = connection.inputStream.withCloseable { it.readNBytes(250000) }
         def actual = java.security.MessageDigest.getInstance('SHA-256').digest(bytes).encodeHex().toString()
-        if (actual != checksum) throw new GradleException('ESPCN model checksum mismatch')
+        if (actual != checksum.get()) throw new GradleException('ESPCN model checksum mismatch')
+        def output = outputDirectory.file('espcn-x3.onnx').get().asFile
         output.parentFile.mkdirs()
         output.bytes = bytes
     }
 }
-android.sourceSets.main.assets.srcDir(modelAssets)
-tasks.named('preBuild').configure { dependsOn(prepareEspcn) }
+
+def prepareEspcn = tasks.register('prepareEspcn', PrepareEspcn) {
+    checksum.set('85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e')
+    modelUrl.set('https://huggingface.co/onnxmodelzoo/super-resolution-10/resolve/395472c/super-resolution-10.onnx')
+    outputDirectory.set(layout.buildDirectory.dir('generated/espcn'))
+}
+androidComponents.onVariants { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(prepareEspcn) { task -> task.outputDirectory }
+}
