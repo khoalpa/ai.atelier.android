@@ -38,20 +38,22 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val studio by viewModels<StudioViewModel>()
+    private val ai by viewModels<AiViewModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             val colors = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
-            MaterialTheme(colorScheme = colors) { Atelier(studio) }
+            MaterialTheme(colorScheme = colors) { Atelier(studio, ai) }
         }
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Atelier(studio: StudioViewModel) {
+private fun Atelier(studio: StudioViewModel, ai: AiViewModel) {
+    var aiOpen by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val draft = studio.selected
     val snackbar = remember { SnackbarHostState() }
@@ -76,20 +78,33 @@ private fun Atelier(studio: StudioViewModel) {
             studio.consumeMessage()
         }
     }
-    BackHandler(enabled = draft != null) { if (!studio.busy) studio.close() }
+    BackHandler(enabled = aiOpen || draft != null) {
+        if (aiOpen) {
+            if (ai.candidate != null) ai.closeReview() else aiOpen = false
+        } else if (!studio.busy) studio.close()
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(if (draft == null) R.string.app_name else R.string.studio)) },
+                title = { Text(stringResource(when {
+                    aiOpen -> R.string.ai_title
+                    draft == null -> R.string.app_name
+                    else -> R.string.studio
+                })) },
                 navigationIcon = {
-                    if (draft != null) TextButton(onClick = studio::close, enabled = !studio.busy) {
+                    if (aiOpen) TextButton(onClick = { ai.closeReview(); aiOpen = false }) {
+                        Text(stringResource(if (draft == null) R.string.library else R.string.studio))
+                    } else if (draft != null) TextButton(onClick = studio::close, enabled = !studio.busy) {
                         Text(stringResource(R.string.library))
                     }
                 },
                 actions = {
-                    if (draft == null) TextButton(
+                    if (!aiOpen) TextButton(onClick = { aiOpen = true }, enabled = !studio.busy) {
+                        Text(stringResource(R.string.ai_nav))
+                    }
+                    if (!aiOpen && draft == null) TextButton(
                         enabled = !studio.busy,
                         onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     ) { Text(stringResource(R.string.import_photo)) }
@@ -99,7 +114,12 @@ private fun Atelier(studio: StudioViewModel) {
     ) { insets ->
         Column(Modifier.fillMaxSize().padding(insets)) {
             if (studio.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (draft == null) {
+            if (aiOpen) {
+                AiScreen(ai, draft) { file ->
+                    aiOpen = false
+                    studio.applyAi(file)
+                }
+            } else if (draft == null) {
                 Library(studio)
             } else key(draft.id) {
                 Editor(draft, studio) { format, share ->

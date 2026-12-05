@@ -73,13 +73,37 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
-    fun importPhoto(uri: Uri): Draft {
+    fun importPhoto(uri: Uri): Draft = importImage {
+        context.contentResolver.openInputStream(uri) ?: throw IOException("Missing image")
+    }
+
+    fun importAi(file: File): Draft = importImage { file.inputStream() }
+
+    fun prepareAi(draft: Draft, file: File) {
+        val original = decode(draft, 4096, 4_194_304).bitmap
+        try {
+            val edited = renderEdits(original, draft.history.current)
+            try {
+                file.outputStream().use { out ->
+                    if (!edited.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Unable to encode input")
+                }
+                if (file.length() > 20L * 1024 * 1024) throw ImageLimit()
+            } finally {
+                if (edited !== original) edited.recycle()
+            }
+        } finally {
+            original.recycle()
+        }
+    }
+
+    fun aiPreview(file: File): Bitmap = decodeFile(file, 1600, 2_560_000).bitmap
+
+    private fun importImage(open: () -> java.io.InputStream): Draft {
         val draft = Draft(UUID.randomUUID().toString())
         val input = source(draft)
         if (!input.parentFile!!.mkdirs()) throw IOException("Unable to create draft directory")
         try {
-            val stream = context.contentResolver.openInputStream(uri) ?: throw IOException("Missing image")
-            stream.use {
+            open().use {
                 input.outputStream().use { out ->
                     val buffer = ByteArray(64 * 1024)
                     var bytes = 0L
@@ -193,8 +217,9 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
-    private fun decode(draft: Draft, edge: Int, pixels: Long): Preview {
-        val file = source(draft)
+    private fun decode(draft: Draft, edge: Int, pixels: Long): Preview = decodeFile(source(draft), edge, pixels)
+
+    private fun decodeFile(file: File, edge: Int, pixels: Long): Preview {
         val sample = sampleFor(bounds(file), edge, pixels)
         val options = BitmapFactory.Options().apply {
             inSampleSize = sample

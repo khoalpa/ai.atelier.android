@@ -37,6 +37,12 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         open(draft)
     }
 
+    fun applyAi(file: java.io.File) = work {
+        val draft = withContext(Dispatchers.IO) { store.importAi(file) }
+        drafts = listOf(draft) + drafts
+        open(draft)
+    }
+
     fun update(history: History) {
         val current = selected ?: return
         if (current.history == history) return
