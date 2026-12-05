@@ -8,7 +8,7 @@ AI Atelier Android là studio chỉnh ảnh trên điện thoại. Người dùn
 
 Mở thư mục dự án trong Android Studio với JDK 21 và Android SDK 36. Chạy kiểm tra trên Windows bằng `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug`.
 
-Xem [cấu hình và biên bản M0](docs/M0.md).
+Xem [cấu hình và biên bản M0](docs/M0.md) và [Studio ngoại tuyến M1](docs/M1.md).
 
 ## Nguồn tham chiếu
 

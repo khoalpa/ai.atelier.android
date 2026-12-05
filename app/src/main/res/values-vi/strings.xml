@@ -1,3 +1,35 @@
 <resources>
-    <string name="studio_status">Tính năng chỉnh ảnh sẽ có ở mốc tiếp theo.</string>
+    <string name="studio">Studio</string>
+    <string name="library">Thư viện</string>
+    <string name="import_photo">Nhập ảnh</string>
+    <string name="empty_library">Nhập ảnh để bắt đầu chỉnh sửa.</string>
+    <string name="recent_drafts">Bản nháp gần đây</string>
+    <string name="open_draft">Mở bản nháp</string>
+    <string name="preview_unavailable">Chưa có ảnh xem trước</string>
+    <string name="original">Ảnh gốc</string>
+    <string name="edited">Ảnh đã chỉnh</string>
+    <string name="show_original">Xem ảnh gốc</string>
+    <string name="show_edited">Xem ảnh chỉnh</string>
+    <string name="crop_left">Cắt mép trái</string>
+    <string name="crop_right">Cắt mép phải</string>
+    <string name="crop_top">Cắt mép trên</string>
+    <string name="crop_bottom">Cắt mép dưới</string>
+    <string name="brightness">Độ sáng</string>
+    <string name="contrast">Tương phản</string>
+    <string name="saturation">Bão hòa</string>
+    <string name="cancel">Hủy</string>
+    <string name="apply_edit">Áp dụng</string>
+    <string name="undo">Hoàn tác</string>
+    <string name="redo">Làm lại</string>
+    <string name="rotate">Xoay</string>
+    <string name="flip">Lật</string>
+    <string name="crop">Cắt</string>
+    <string name="color">Màu</string>
+    <string name="export_photo">Xuất ảnh</string>
+    <string name="save_photo">Lưu ảnh</string>
+    <string name="share">Chia sẻ</string>
+    <string name="export_reduced">Ảnh sẽ được thu nhỏ theo giới hạn bộ nhớ và kích thước xuất.</string>
+    <string name="saved">Đã lưu ảnh</string>
+    <string name="image_limit">Ảnh vượt giới hạn kích thước hoặc bộ nhớ.</string>
+    <string name="operation_failed">Không thể hoàn tất. Hãy kiểm tra ảnh hoặc dung lượng còn trống rồi thử lại.</string>
 </resources>
