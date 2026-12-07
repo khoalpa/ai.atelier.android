@@ -39,7 +39,7 @@
     <string name="offline_choose_image">Mở một bản nháp trước.</string>
     <string name="offline_progress">Đã xử lý %1$d/%2$d vùng ảnh</string>
     <string name="offline_fit">Vừa màn hình</string>
-    <string name="offline_zoom_unavailable">Không thể mở ảnh ở 100%. Chọn Vừa màn hình để tiếp tục.</string>
+    <string name="offline_zoom_unavailable">Không thể mở ảnh ở mức phóng đã chọn. Chọn Vừa màn hình để tiếp tục.</string>
     <string name="studio_dimensions">Nguồn %1$d × %2$d · Bản xem %3$d × %4$d px</string>
     <string name="offline_comparison_dimensions">Đầu vào AI %1$d × %2$d · Kết quả %3$d × %4$d px</string>
     <string name="offline_description">Xử lý ảnh ở độ phân giải đầy đủ trên thiết bị. Mức 1× giữ nguyên kích thước và cải thiện chi tiết bằng AI.</string>
@@ -73,7 +73,6 @@
     <string name="task_cancelled">Đã hủy</string>
     <string name="retry">Thử lại</string>
     <string name="result_unavailable">Kết quả tạm không còn trên máy. Hãy chạy lại tác vụ để tạo lại ảnh.</string>
-    <string name="mask_selection">Chọn vùng</string>
     <string name="mask_brush">Cọ</string>
     <string name="mask_eraser">Tẩy</string>
     <string name="mask_pan">Di chuyển ảnh</string>
@@ -181,6 +180,7 @@
     <string name="removal_hide_options">Ẩn tùy chọn nâng cao</string>
     <string name="skin_edge_title">Làm rõ viền da</string>
     <string name="skin_edge_strength">Cường độ</string>
+    <string name="skin_edge_model_required">Cài Real-ESRGAN để làm rõ viền da.</string>
     <string name="skin_edge_hint">Tô dọc theo đường viền da cần làm rõ.</string>
     <string name="skin_edge_before">Trước</string>
     <string name="skin_edge_after">Sau</string>
@@ -214,7 +214,46 @@
     <string name="upscale_model_used">Model tự động: %1$s</string>
     <string name="upscale_above_native">Ứng dụng chạy AI một lượt ở 4×, sau đó nội suy tới kích thước đã chọn.</string>
     <string name="upscale_settings_summary">Real-ESRGAN 2× và 4×</string>
+    <string name="export_full_size">Kích thước đầy đủ</string>
+    <string name="export_smaller_size">Giảm kích thước</string>
+    <string name="expand_title">Mở rộng ảnh bằng AI</string>
+    <string name="expand_left">Trái</string>
+    <string name="expand_right">Phải</string>
+    <string name="expand_top">Trên</string>
+    <string name="expand_bottom">Dưới</string>
+    <string name="expand_amount">Mở rộng: %1$d px</string>
+    <string name="expand_generate">Tạo phần mở rộng</string>
+    <string name="expand_adjust">Chỉnh khung mở rộng</string>
+    <string name="crop_free">Tự do</string>
+    <string name="crop_swap">Đổi ngang và dọc</string>
+    <string name="crop_reset">Đặt lại khung cắt</string>
+    <string name="crop_pixels">Chỉnh khung cắt theo pixel</string>
+    <string name="crop_width">Chiều rộng (px)</string>
+    <string name="crop_height">Chiều cao (px)</string>
+    <string name="crop_suggest">Gợi ý khung cắt</string>
+    <string name="crop_suggest_tight">Khung sát chủ thể</string>
+    <string name="crop_suggest_wide">Giữ thêm cảnh xung quanh</string>
+    <string name="crop_no_subject">Chưa xác định được chủ thể rõ ràng. Bạn có thể chỉnh khung bằng tay.</string>
+    <string name="model_crop_subject">U²-Net Small · Gợi ý khung cắt</string>
+    <string name="transform_left">Xoay trái 90°</string>
+    <string name="transform_right">Xoay phải 90°</string>
+    <string name="transform_horizontal">Lật ngang</string>
+    <string name="transform_vertical">Lật dọc</string>
+    <string name="transform_straighten">Căn thẳng</string>
+    <string name="transform_angle_range">Góc (−45° đến +45°)</string>
+    <string name="transform_trim">Cắt viền</string>
+    <string name="transform_keep">Giữ toàn ảnh</string>
+    <string name="transform_reset">Đặt lại xoay và lật</string>
+    <string name="transform_preview_trim">Xem phần bị cắt</string>
+    <string name="color_light">Ánh sáng</string>
+    <string name="color_chroma">Màu sắc</string>
+    <string name="color_reset_all">Đặt lại tất cả thông số màu</string>
+    <string name="color_reset_value">Đặt lại %1$s</string>
+    <string name="mask_confirm">Xác nhận vùng</string>
+    <string name="mask_reuse">Dùng lại vùng vừa chọn</string>
+    <string name="color_whole_image">Toàn ảnh</string>
+    <string name="color_local">Chỉnh theo vùng</string>
+    <string name="expand_pixels">Phần mở rộng (px)</string>
+    <string name="ai_adjust_settings">Chỉnh lại</string>
 </resources>
-
-
 

@@ -4,7 +4,8 @@
 
 1. Mở **Studio**, chạm biểu tượng **Mở ảnh** rồi chọn ảnh trên điện thoại.
 2. Chọn công cụ **Cắt**, **Xoay/Lật** hoặc **Màu**. Chạm dấu ✓ để áp dụng hoặc × để hủy. Dùng các biểu tượng **Hoàn tác** và **Làm lại** để duyệt các bước đã áp dụng.
-3. Dùng nút so sánh để xem ảnh gốc và ảnh đã chỉnh. Chọn **100%** để kiểm tra theo pixel và kéo ảnh đến vùng cần xem. Có thể mở ảnh toàn màn hình để kiểm tra chi tiết.
+3. Trong **Màu**, chọn **Chỉnh theo vùng**, tô phần cần chỉnh và chạm **Xác nhận vùng**. Chỉnh thông số màu rồi chạm **Áp dụng**.
+4. Dùng nút so sánh để xem ảnh gốc và ảnh đã chỉnh. Chọn **100%** để kiểm tra theo pixel và kéo ảnh đến vùng cần xem. Có thể mở ảnh toàn màn hình để kiểm tra chi tiết.
 
 Vào **Thư viện** để mở lại bản nháp hoặc ảnh trong tab **Kết quả**.
 
@@ -17,23 +18,23 @@ Vào **Thư viện** để mở lại bản nháp hoặc ảnh trong tab **Kết
 
 ## Xóa vật thể và tái tạo nền
 
-1. Trong Studio, mở **Chọn vùng** và dùng cọ tô kín vật thể. Dùng tẩy để sửa vùng tô, rồi chạm ✓.
-2. Mở **Xóa vật thể**, cài **Big LaMa** nếu cần rồi chạy tác vụ. Dùng **Vùng cắt chuẩn** cho lượt đầu. Với vật thể nhỏ, có thể thử **Vùng cắt thích ứng** trong **Tùy chọn nâng cao**.
-3. Nếu vùng nền sau khi xóa cần thêm chi tiết, thử **Phục hồi họa tiết**. Với nền lặp đều như khăn caro, có thể thử **Nối họa tiết** bằng cách chọn một vùng mẫu nguyên vẹn ngoài vùng tô.
+1. Trong Studio, mở **Xóa vật thể** và dùng cọ tô kín vật thể. Dùng tẩy để sửa vùng tô, rồi chạm **Xác nhận vùng**. Chạm **Dùng lại vùng vừa chọn** nếu muốn nạp vùng đã lưu trên cùng ảnh.
+2. Cài **Big LaMa** nếu cần rồi chạy tác vụ. Dùng **Vùng cắt chuẩn** cho lượt đầu. Với vật thể nhỏ, có thể thử **Vùng cắt thích ứng** trong **Tùy chọn nâng cao**.
+3. Để phục hồi chi tiết nền trong lúc xóa, mở **Phục hồi họa tiết** ngay từ Studio hoặc bật tùy chọn này trong **Xóa vật thể**. Với nền lặp đều như khăn caro, có thể thử **Nối họa tiết** bằng cách chọn một vùng mẫu nguyên vẹn ngoài vùng tô.
 4. Kiểm tra phần nền và mép vùng xóa trong màn so sánh. Lưu kết quả thành bản nháp mới khi đạt yêu cầu.
 
 Xem [chi tiết về model và cách chọn mẫu nền](OFFLINE.md#xóa-vật-thể-với-big-lama).
 
 ## Làm rõ viền da
 
-1. Chọn **Làm rõ viền da** trong Studio. Tô dọc đường viền cần làm rõ và dùng tẩy để sửa chỗ tô quá tay.
+1. Chọn **Làm rõ viền da** trong Studio. Tải hoặc nhập model **Real-ESRGAN** nếu ứng dụng yêu cầu. Tô dọc đường viền cần làm rõ và dùng tẩy để sửa chỗ tô quá tay.
 2. Điều chỉnh **Cường độ** và chuyển **Trước/Sau** để đánh giá ở mức **100%**.
 3. Chạm ✓ để áp dụng vào bản nháp. Có thể hoàn tác từ Studio.
 
 ## Theo dõi tác vụ và xuất ảnh
 
 - Mở **Hoạt động** để xem tiến độ và trạng thái. Với tác vụ đang chạy, dùng × nếu muốn hủy. Sau khi hoàn tất, dùng biểu tượng so sánh để mở kết quả hoặc biểu tượng chạy lại khi có.
-- Từ Studio hoặc màn kết quả, chạm **Xuất ảnh**. Chọn **JPEG** và mức chất lượng, hoặc **PNG** khi cần giữ vùng trong suốt. Kiểm tra kích thước hiển thị trong hộp thoại, nhất là khi ứng dụng báo cần thu nhỏ ảnh xuất.
+- Từ Studio hoặc màn kết quả, chạm **Xuất ảnh**. Chọn **JPEG** và mức chất lượng, hoặc **PNG** khi cần giữ vùng trong suốt. Hộp thoại mặc định chọn **Kích thước đầy đủ** và hiển thị số pixel của ảnh sau chỉnh sửa. Khi có tùy chọn **Giảm kích thước**, chạm vào để xem kích thước nhỏ hơn trước khi lưu hoặc chia sẻ.
 - Chọn **Lưu ảnh** để lưu tệp hoặc **Chia sẻ** để gửi sang ứng dụng khác.
 
 ## Cài đặt và cập nhật

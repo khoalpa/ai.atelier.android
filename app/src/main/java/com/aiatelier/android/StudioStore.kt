@@ -14,12 +14,12 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.AtomicFile
+import android.util.LruCache
 import androidx.core.content.FileProvider
 import androidx.exifinterface.media.ExifInterface
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
@@ -34,6 +34,7 @@ internal data class ResultOrigin(
     val draftId: String, val edits: Edits, val quick: Boolean, val removalMethod: RemovalMethod? = null,
     val elapsedMs: Long? = null,
     val textureMs: Long? = null,
+    val inlineEdit: Boolean = false,
 )
 internal data class ExportSize(val width: Int, val height: Int, val reduced: Boolean)
 internal data class Preview(val bitmap: Bitmap, val reduced: Boolean)
@@ -50,6 +51,9 @@ internal enum class ExportFormat(val extension: String, val mime: String, val co
 internal class StudioStore(private val context: Context) {
     private val root = File(context.filesDir, "drafts")
     private val previewCache = File(context.cacheDir, "thumbnails")
+    private val studioPreviews = object : LruCache<String, Preview>(16 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Preview): Int = value.bitmap.allocationByteCount
+    }
 
     fun drafts(): List<Draft> = root.listFiles().orEmpty()
         .sortedByDescending { File(it, "draft.json").lastModified() }
@@ -64,7 +68,8 @@ internal class StudioStore(private val context: Context) {
                     runCatching { ResultOrigin(it.getString("id"), readEdits(it.getJSONArray("edits")),
                         it.getBoolean("quick"), RemovalMethod.fromStored(it.optString("removalMethod")),
                         it.optLong("elapsedMs", -1).takeIf { elapsed -> elapsed >= 0 },
-                        it.optLong("textureMs", -1).takeIf { elapsed -> elapsed >= 0 }) }.getOrNull()
+                        it.optLong("textureMs", -1).takeIf { elapsed -> elapsed >= 0 },
+                        it.optBoolean("inlineEdit")) }.getOrNull()
                 }
                 Draft(folder.name, History(List(entries.length()) { readEdits(entries.getJSONArray(it)) }, index),
                     json.optString("name").takeIf { it.isNotBlank() }, json.optBoolean("enhanced"),
@@ -80,7 +85,7 @@ internal class StudioStore(private val context: Context) {
         draft.origin?.let {
             json.put("origin", JSONObject().put("id", it.draftId).put("edits", writeEdits(it.edits))
                 .put("quick", it.quick).put("removalMethod", it.removalMethod?.name).put("elapsedMs", it.elapsedMs)
-                .put("textureMs", it.textureMs))
+                .put("textureMs", it.textureMs).put("inlineEdit", it.inlineEdit))
         }
         val file = AtomicFile(File(File(root, draft.id), "draft.json"))
         val stream = file.startWrite()
@@ -157,6 +162,28 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
+    fun expandOffline(draft: Draft, file: File, model: File, expansion: Expansion, check: () -> Unit): OfflineResult {
+        val edits = draft.history.current
+        val source = regionImage(draft, edits)
+        val output = expansion.output(source.width, source.height)
+        if (output.width > 32768 || output.height > 32768 ||
+            output.width.toLong() * output.height > 100_000_000L) throw ImageLimit()
+        if (file.parentFile!!.usableSpace < 4L * output.width * output.height + 16L * 1024 * 1024) {
+            throw OfflineStorageLimit()
+        }
+        val preview = editedPreview(draft)
+        try {
+            writeOutpainting(file, model, source, preview, expansion, check)
+            check()
+            return OfflineResult(preview, decodeFile(file, 1200, 1_440_000).bitmap, file,
+                output.width, output.height, source.width, source.height, source,
+                ResultOrigin(draft.id, edits, quick = false))
+        } catch (error: Throwable) {
+            preview.recycle()
+            throw error
+        }
+    }
+
     fun enhanceOffline(
         draft: Draft, file: File, model: File, plan: UpscalePlan, progress: (Int, Int) -> Unit,
     ): OfflineResult {
@@ -208,7 +235,7 @@ internal class StudioStore(private val context: Context) {
         val pixels = width.toLong() * height
         if (maxOf(width, height) > 16384 || pixels > 64_000_000) throw ImageLimit()
         if (file.parentFile!!.usableSpace < pixels * 5 + 8 * 1024 * 1024) throw OfflineStorageLimit()
-        val bandHeight = (262_144 / width).coerceIn(1, 64)
+        val bandHeight = (1_048_576 / width).coerceIn(1, 256)
         val total = (height + bandHeight - 1) / bandHeight
         val (method, textureMs) = image.withReader { read ->
             val patch = removalPatch(geometry, edits.mask, read, donor, model, context, texture, textureModel, connectPattern) {
@@ -270,8 +297,14 @@ internal class StudioStore(private val context: Context) {
                     }
                 }
             }
-            decode(draft, 384, 384L * 384).bitmap.recycle()
-            save(draft)
+            if (enhanced) {
+                decode(draft, 384, 384L * 384).bitmap.recycle()
+                save(draft)
+            } else {
+                val preview = decodeStudioPreview(draft)
+                save(draft)
+                studioPreviews.put(draft.id, preview)
+            }
         } finally {
             if (!File(input.parentFile, "draft.json").isFile) input.parentFile?.deleteRecursively()
         }
@@ -287,11 +320,20 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
-    fun regionImage(draft: Draft, edits: Edits) = RegionImage(source(draft), edits)
+    private val skinEdgeModel = ModelStore(context, LocalModel.ESRGAN)
 
-    fun preview(draft: Draft): Preview = decode(draft, 1600, 2_560_000)
+    fun regionImage(draft: Draft, edits: Edits) =
+        RegionImage(source(draft), edits, skinEdgeModel = requiredSkinEdgeModel(edits))
 
-    fun saveToGallery(draft: Draft, format: ExportFormat, quality: Int = 95, result: File? = null): Uri {
+    private fun requiredSkinEdgeModel(edits: Edits): File? =
+        if (edits.skinEdges.isEmpty()) null else skinEdgeModel.installedFile() ?: throw MissingModel()
+
+    fun preview(draft: Draft): Preview = studioPreviews.get(draft.id)
+        ?: decodeStudioPreview(draft).also { studioPreviews.put(draft.id, it) }
+
+    private fun decodeStudioPreview(draft: Draft): Preview = decode(draft, 1600, 2_560_000)
+
+    fun saveToGallery(draft: Draft, format: ExportFormat, quality: Int = 95, result: File? = null, reduce: Boolean = false): Uri {
         check(Build.VERSION.SDK_INT >= 29)
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -303,69 +345,94 @@ internal class StudioStore(private val context: Context) {
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Unable to create gallery image")
         try {
-            write(draft, format, uri, quality, result)
+            write(draft, format, uri, quality, result, reduce)
             values.clear()
             values.put(MediaStore.Images.Media.IS_PENDING, 0)
             if (resolver.update(uri, values, null, null) != 1) throw IOException("Unable to publish image")
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw error
         }
         return uri
     }
 
-    fun saveToDocument(draft: Draft, format: ExportFormat, uri: Uri, quality: Int = 95, result: File? = null) = write(draft, format, uri, quality, result)
+    fun saveToDocument(draft: Draft, format: ExportFormat, uri: Uri, quality: Int = 95, result: File? = null, reduce: Boolean = false) = write(draft, format, uri, quality, result, reduce)
 
-    fun share(draft: Draft, format: ExportFormat, quality: Int = 95, result: File? = null): Uri {
+    fun share(draft: Draft, format: ExportFormat, quality: Int = 95, result: File? = null, reduce: Boolean = false): Uri {
         val directory = File(context.cacheDir, "exports")
         directory.mkdirs()
         val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000
         directory.listFiles().orEmpty().filter { it.lastModified() < cutoff }.forEach { it.delete() }
-        val file = File(directory, format.filename(draft.id))
+        val file = File.createTempFile("atelier-", ".${format.extension}", directory)
         try {
-            FileOutputStream(file).use { out -> render(draft, format, out, quality, result) }
-        } catch (error: Exception) {
+            encode(draft, format, quality, result, reduce, file)
+        } catch (error: Throwable) {
             file.delete()
             throw error
         }
-        return FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        return FileProvider.getUriForFile(context, "${context.packageName}.files", file, format.filename(draft.id))
     }
 
-    fun exportSize(draft: Draft, format: ExportFormat? = null, result: File? = null): ExportSize {
-        if (result != null && format == ExportFormat.PNG) {
+    fun exportSize(draft: Draft, format: ExportFormat? = null, result: File? = null, reduce: Boolean = false): ExportSize {
+        if (result != null && format == ExportFormat.PNG && !reduce) {
             val size = bounds(result)
             return ExportSize(size.outWidth, size.outHeight, false)
         }
-        if (result == null && format == ExportFormat.PNG && draft.history.current.skinEdges.isNotEmpty()) {
-            val image = regionImage(draft, draft.history.current)
+        if (!reduce) {
+            val image = exportImage(draft, result)
             return ExportSize(image.width, image.height, false)
         }
         val preview = decodeFile(result ?: source(draft), 8192, exportPixelLimit())
         return try {
             val bitmap = preview.bitmap
             val edits = if (result == null) draft.history.current else Edits()
-            val sideways = edits.rotation % 180 != 0
-            val crop = if (sideways) edits.crop(bitmap.height, bitmap.width) else edits.crop(bitmap.width, bitmap.height)
-            ExportSize(crop.width, crop.height, preview.reduced)
+            val layout = ImageTransform(bitmap.width, bitmap.height, edits)
+            ExportSize(layout.width, layout.height, preview.reduced)
         } finally {
             preview.bitmap.recycle()
         }
     }
 
-    fun requiresReducedExport(draft: Draft): Boolean = sampleFor(bounds(source(draft)), 8192, exportPixelLimit()) > 1
+    fun requiresReducedExport(draft: Draft, result: File? = null): Boolean =
+        sampleFor(bounds(result ?: source(draft)), 8192, exportPixelLimit()) > 1
 
-    private fun write(draft: Draft, format: ExportFormat, uri: Uri, quality: Int, result: File?) {
-        val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Missing output")
-        out.use { render(draft, format, it, quality, result) }
+    private fun exportImage(draft: Draft, result: File?): RegionImage =
+        if (result == null) regionImage(draft, draft.history.current) else RegionImage(result, Edits())
+
+    private fun write(draft: Draft, format: ExportFormat, uri: Uri, quality: Int, result: File?, reduce: Boolean) {
+        val encoded = File.createTempFile("export-", ".tmp", context.cacheDir)
+        try {
+            encode(draft, format, quality, result, reduce, encoded)
+            val out = context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Missing output")
+            out.use { encoded.inputStream().use { input -> input.copyTo(it) } }
+        } finally {
+            encoded.delete()
+        }
     }
 
-    private fun render(draft: Draft, format: ExportFormat, out: OutputStream, quality: Int, result: File?) {
-        if (result != null && format == ExportFormat.PNG) {
+    private fun encode(
+        draft: Draft, format: ExportFormat, quality: Int, result: File?, reduce: Boolean, file: File,
+    ) {
+        val size = exportSize(draft, format, result, reduce)
+        file.outputStream().buffered().use { render(draft, format, it, quality, result, size.reduced) }
+        val actual = bounds(file)
+        if (actual.outWidth != size.width || actual.outHeight != size.height || actual.outMimeType != format.mime) {
+            throw IOException("Unexpected export dimensions or format")
+        }
+    }
+
+    private fun render(draft: Draft, format: ExportFormat, out: OutputStream, quality: Int, result: File?, reduce: Boolean) {
+        if (!reduce && result != null && format == ExportFormat.PNG) {
             result.inputStream().use { it.copyTo(out) }
             return
         }
-        if (result == null && format == ExportFormat.PNG && draft.history.current.skinEdges.isNotEmpty()) {
-            writeFullResolutionPng(regionImage(draft, draft.history.current), out)
+        if (!reduce && (requiresReducedExport(draft, result) ||
+                (result == null && draft.history.current.skinEdges.isNotEmpty()))) {
+            val image = exportImage(draft, result)
+            when (format) {
+                ExportFormat.PNG -> writeFullResolutionPng(image, out)
+                ExportFormat.JPEG -> writeBandedJpeg(image, out, quality)
+            }
             return
         }
         val original = decodeFile(result ?: source(draft), 8192, exportPixelLimit()).bitmap
@@ -384,7 +451,7 @@ internal class StudioStore(private val context: Context) {
 
     private fun writeFullResolutionPng(image: RegionImage, output: OutputStream) {
         val width = image.width
-        val bandHeight = (262_144 / width).coerceIn(1, 64)
+        val bandHeight = (1_048_576 / width).coerceIn(1, 256)
         val band = IntArray(width * bandHeight)
         image.withReader { read ->
             writeUpscalePng(output, width, image.height) { writeRow ->
@@ -402,9 +469,12 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
-    fun renderDraftEdits(draft: Draft, bitmap: Bitmap, edits: Edits, flatten: Boolean = false): Bitmap {
-        val source = if (edits.skinEdges.isEmpty()) null else regionImage(draft, Edits())
-        return renderEdits(bitmap, edits, flatten, source?.width ?: bitmap.width, source?.height ?: bitmap.height)
+    fun renderDraftEdits(
+        draft: Draft, bitmap: Bitmap, edits: Edits, flatten: Boolean = false, check: () -> Unit = {},
+    ): Bitmap {
+        val source = if (edits.skinEdges.isEmpty() && edits.localColors.isEmpty()) null else regionImage(draft, Edits())
+        return renderEdits(bitmap, edits, flatten, source?.width ?: bitmap.width,
+            source?.height ?: bitmap.height, requiredSkinEdgeModel(edits), check)
     }
 
     private fun exportPixelLimit() = minOf(16_777_216L, Runtime.getRuntime().maxMemory() / 16)
@@ -452,6 +522,10 @@ internal class StudioStore(private val context: Context) {
         edits.brightness, edits.contrast, edits.saturation,
         writeMask(edits.mask),
         JSONArray(edits.skinEdges.map { JSONArray(listOf(it.strength, writeMask(it.strokes))) }),
+        edits.straighten, edits.keepCorners,
+        JSONArray(edits.localColors.map {
+            JSONArray(listOf(it.brightness, it.contrast, it.saturation, writeMask(it.strokes)))
+        }),
     ))
 
     private fun writeMask(strokes: List<MaskStroke>) = JSONArray(strokes.map { stroke ->
@@ -469,6 +543,15 @@ internal class StudioStore(private val context: Context) {
             List(effects.length()) { index ->
                 val effect = effects.getJSONArray(index)
                 SkinEdgeEdit(effect.getDouble(0).toFloat(), readMask(effect.optJSONArray(1)))
+            }
+        }.orEmpty(),
+        row.optDouble(11, 0.0).toFloat().takeIf { it in -45f..45f } ?: 0f,
+        row.optBoolean(12),
+        row.optJSONArray(13)?.let { effects ->
+            List(effects.length()) { index ->
+                val effect = effects.getJSONArray(index)
+                LocalColorEdit(effect.getDouble(0).toFloat(), effect.getDouble(1).toFloat(),
+                    effect.getDouble(2).toFloat(), readMask(effect.optJSONArray(3)))
             }
         }.orEmpty(),
     )
@@ -489,21 +572,21 @@ internal class StudioStore(private val context: Context) {
 internal fun renderEdits(
     source: Bitmap, edits: Edits, flatten: Boolean = false,
     sourceWidth: Int = source.width, sourceHeight: Int = source.height,
+    skinEdgeModel: File? = null, check: () -> Unit = {},
 ): Bitmap {
     if (edits == Edits() && !flatten) return source
-    val transform = Matrix().apply {
-        postRotate(edits.rotation.toFloat())
-        if (edits.flip) postScale(-1f, 1f)
-    }
-    val bounds = android.graphics.RectF(0f, 0f, source.width.toFloat(), source.height.toFloat())
-    transform.mapRect(bounds)
-    val crop = edits.crop(bounds.width().roundToInt(), bounds.height().roundToInt())
-    transform.postTranslate(-bounds.left - crop.x, -bounds.top - crop.y)
-
-    val output = Bitmap.createBitmap(crop.width, crop.height, Bitmap.Config.ARGB_8888)
+    val layout = ImageTransform(source.width, source.height, edits)
+    val output = Bitmap.createBitmap(layout.width, layout.height, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(output)
     if (flatten) canvas.drawColor(android.graphics.Color.WHITE)
-    canvas.drawBitmap(source, transform, editPaint(edits))
+    canvas.save()
+    layout.contentPath?.let { canvas.clipPath(it) }
+    canvas.drawBitmap(source, layout.matrix, editPaint(edits))
+    canvas.restore()
+    if (edits.localColors.isNotEmpty()) {
+        applyLocalColors(output, 0, 0, MaskGeometry(source.width, source.height, edits),
+            edits.localColors, source.width.toFloat() / sourceWidth, source.height.toFloat() / sourceHeight, check)
+    }
     if (edits.skinEdges.isNotEmpty()) {
         val scaleX = source.width.toFloat() / sourceWidth
         val scaleY = source.height.toFloat() / sourceHeight
@@ -513,7 +596,8 @@ internal fun renderEdits(
                 stroke.copy(diameter = stroke.diameter * minOf(scaleX, scaleY),
                     points = stroke.points.map { MaskPoint(it.x * scaleX, it.y * scaleY) })
             }
-            applySkinEdge(output, 0, 0, geometry, effect.copy(strokes = scaled))
+            applySkinEdge(output, 0, 0, geometry, effect.copy(strokes = scaled),
+                skinEdgeModel ?: throw MissingModel(), check)
         }
     }
     return output
@@ -535,5 +619,3 @@ internal fun editPaint(edits: Edits): Paint {
         colorFilter = ColorMatrixColorFilter(color)
     }
 }
-
-

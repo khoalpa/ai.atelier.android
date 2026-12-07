@@ -38,6 +38,9 @@ internal enum class LocalModel(
         "5c586662929cbc686c1a5c38d9c060dbdb4ea5863a1f7672b8c0761e6b89c033",
         "https://huggingface.co/SceneWorks/real-esrgan-onnx/resolve/09f741bac80a246b407da3ee902bf5f3291b602f/real_esrgan_x4.onnx",
         license = "BSD 3-Clause"),
+    CROP_SUBJECT(R.string.model_crop_subject, "u2netp.onnx", "ONNX", 4_574_861L,
+        "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+        "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx"),
     ;
 
     fun acceptsSize(bytes: Long) = if (exactSize) bytes == size else bytes in 1..size
@@ -167,6 +170,7 @@ internal class ModelStore(private val context: Context, private val model: Local
         if (digest.digest().joinToString("") { "%02x".format(it) } != model.sha256) throw InvalidModel()
         try {
             when (model) {
+                LocalModel.CROP_SUBJECT -> CropSubject.validate(temporary)
                 LocalModel.ESPCN -> OfflineUpscaler.validate(temporary)
                 LocalModel.LAMA -> LamaInpainting.validate(temporary)
                 LocalModel.ESRGAN -> EsrganTexture.validate(temporary)
@@ -180,3 +184,4 @@ internal class ModelStore(private val context: Context, private val model: Local
         Files.move(temporary.toPath(), installed.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 }
+

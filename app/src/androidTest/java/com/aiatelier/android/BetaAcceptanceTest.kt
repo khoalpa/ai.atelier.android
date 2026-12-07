@@ -21,8 +21,8 @@ class BetaAcceptanceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val store = StudioStore(context)
 
-    @Test fun largePhotosFollowTheExportBudgetAndRetainTheSource() {
-        auditExport(4000, 3000)
+    @Test fun largePhotosExportAtFullSizeAndRetainTheSource() {
+        auditExport(4095, 6144)
         auditExport(8000, 6000)
     }
 
@@ -55,20 +55,43 @@ class BetaAcceptanceTest {
             try {
                 assertEquals(width to height, dimensions(File(directory, "source")))
                 assertTrue(original.contentEquals(File(directory, "source").readBytes()))
-                val reduce = store.requiresReducedExport(draft)
-                if (width == 8000) assertTrue(reduce)
-                val output = store.share(draft, ExportFormat.PNG)
-                val (outWidth, outHeight) = dimensions(output)
-                if (reduce) {
-                    assertTrue(outWidth in 1 until width && outHeight in 1 until height)
-                } else {
-                    assertEquals(width to height, outWidth to outHeight)
+                for (format in ExportFormat.entries) {
+                    assertEquals(ExportSize(width, height, false), store.exportSize(draft, format))
+                    val shared = store.share(draft, format)
+                    assertEquals(width to height, dimensions(shared))
+                    // Decode the scan data too, including the last band.
+                    val options = BitmapFactory.Options().apply { inSampleSize = 8 }
+                    val decoded = context.contentResolver.openInputStream(shared)!!.use {
+                        BitmapFactory.decodeStream(it, null, options)
+                    }!!
+                    try {
+                        assertTrue(decoded.getPixel(decoded.width / 2, decoded.height - 1) and 0xffffff != 0)
+                    } finally {
+                        decoded.recycle()
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 29) {
+                        val saved = store.saveToGallery(draft, format)
+                        try {
+                            assertEquals(width to height, dimensions(saved))
+                        } finally {
+                            context.contentResolver.delete(saved, null, null)
+                        }
+                    }
                 }
-                assertTrue(outWidth.toLong() * outHeight <= 16_777_216)
+                if (width == 4095) {
+                    val edits = Edits(rotation = 90, left = 0.25f, bottom = 0.25f)
+                    val rotated = draft.copy(history = draft.history.push(edits))
+                    val crop = edits.crop(height, width)
+                    for (format in ExportFormat.entries) {
+                        assertEquals(ExportSize(crop.width, crop.height, false), store.exportSize(rotated, format))
+                        assertEquals(crop.width to crop.height, dimensions(store.share(rotated, format)))
+                    }
+                }
+                val smaller = store.exportSize(draft, ExportFormat.PNG, reduce = true)
+                assertTrue(smaller.reduced && smaller.width < width && smaller.height < height)
+                assertEquals(smaller.width to smaller.height, dimensions(store.share(draft, ExportFormat.PNG, reduce = true)))
                 assertTrue(original.contentEquals(File(directory, "source").readBytes()))
-                Log.i("AtelierBeta", "${width}x$height -> ${outWidth}x$outHeight, reduced=$reduce, " +
-                    "elapsedMs=${SystemClock.elapsedRealtime() - start}, " +
-                    "heapLimitMiB=${Runtime.getRuntime().maxMemory() / 1_048_576}")
+                Log.i("AtelierBeta", "${width}x${height} exported in ${SystemClock.elapsedRealtime() - start} ms")
             } finally {
                 directory.deleteRecursively()
             }

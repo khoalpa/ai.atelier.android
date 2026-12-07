@@ -54,6 +54,39 @@ class StudioStoreTest {
         }
     }
 
+    @Test fun localColorSurvivesReopeningAndRespectsErasedPixels() {
+        fixture(Bitmap.CompressFormat.PNG) { file ->
+            val gray = Color.rgb(80, 80, 80)
+            Bitmap.createBitmap(40, 20, Bitmap.Config.ARGB_8888).inspect { source ->
+                source.eraseColor(gray)
+                file.outputStream().use { source.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            val draft = store.importPhoto(uri(file))
+            val folder = File(context.filesDir, "drafts/${draft.id}")
+            try {
+                val paint = MaskStroke(10f, false, listOf(MaskPoint(10f, 10f), MaskPoint(30f, 10f)))
+                val erase = MaskStroke(4f, true, listOf(MaskPoint(20f, 10f)))
+                val effect = LocalColorEdit(0.25f, 0f, 0f, listOf(paint, erase))
+                store.save(draft.copy(history = draft.history.push(Edits(localColors = listOf(effect)))))
+                val saved = store.drafts().single { it.id == draft.id }
+                assertEquals(listOf(effect), saved.history.current.localColors)
+                assertTrue(saved.history.undo().current.localColors.isEmpty())
+                decode(store.share(saved, ExportFormat.PNG)).inspect { exported ->
+                    assertTrue(Color.red(exported.getPixel(10, 10)) > Color.red(gray))
+                    assertEquals(gray, exported.getPixel(20, 10))
+                    assertEquals(gray, exported.getPixel(10, 0))
+                    store.regionImage(saved, saved.history.current)
+                        .read(PixelAxis(10, 0, 11), PixelAxis(10, 0, 1)).bitmap.inspect { region ->
+                            assertEquals(exported.getPixel(10, 10), region.getPixel(0, 0))
+                            assertEquals(exported.getPixel(20, 10), region.getPixel(10, 0))
+                        }
+                }
+            } finally {
+                folder.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun studioLaunches() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->

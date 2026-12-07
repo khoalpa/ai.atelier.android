@@ -49,6 +49,11 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var modelOperation by mutableStateOf<ModelOperation?>(null)
         private set
+    suspend fun cropSubject(bitmap: Bitmap) = withContext(Dispatchers.IO) {
+        val model = models.getValue(LocalModel.CROP_SUBJECT).installedFile() ?: throw MissingModel()
+        CropSubject.detect(model, bitmap)
+    }
+
     fun modelStatus(model: LocalModel) = modelStatuses.getValue(model)
 
     fun downloadModel(model: LocalModel) = modelWork(model, ModelStage.DOWNLOADING) { store, progress -> store.download(progress) }
@@ -286,6 +291,8 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 message = R.string.removal_area_limit
             } catch (error: InvalidPattern) {
                 message = error.issue.label
+            } catch (_: MissingModel) {
+                message = R.string.skin_edge_model_required
             } catch (_: ImageLimit) {
                 message = R.string.offline_size_limit
             } catch (_: OutOfMemoryError) {
@@ -301,18 +308,81 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun expandOffline(draft: Draft, expansion: Expansion) {
+        if (busy || modelOperation != null) return
+        val required = LocalModel.LAMA
+        val model = models.getValue(required).installedFile()
+        if (model == null) {
+            modelStatuses = modelStatuses + (required to modelStatus(required).copy(ready = false))
+            message = R.string.model_lama_required
+            return
+        }
+        discardOffline()
+        busy = true
+        offlineJob = viewModelScope.launch {
+            var file: java.io.File? = null
+            try {
+                offlineResult = withContext(Dispatchers.IO) {
+                    val context = coroutineContext
+                    val output = store.offlineFile().also { file = it }
+                    store.expandOffline(draft, output, model, expansion) { context.ensureActive() }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: OfflineStorageLimit) {
+                message = R.string.offline_storage_limit
+            } catch (_: ImageLimit) {
+                message = R.string.offline_size_limit
+            } catch (_: OutOfMemoryError) {
+                message = R.string.image_limit
+            } catch (_: MissingModel) {
+                message = R.string.skin_edge_model_required
+            } catch (_: Exception) {
+                message = R.string.operation_failed
+            } finally {
+                if (offlineResult == null) file?.delete()
+                busy = false
+            }
+        }
+    }
+
     fun cancelOffline() { offlineJob?.cancel() }
 
     fun discardOffline() {
         cancelOffline()
+        if (pendingActivity == null) offlineResult?.file?.delete()
         offlineResult = null
         pendingActivity = null
     }
 
-    fun applyOffline(onApplied: () -> Unit) = work {
+    private val inlineAiRedo = mutableMapOf<String, String>()
+
+    fun aiEditSource(result: Draft): Draft? {
+        val origin = result.origin?.takeIf { it.inlineEdit } ?: return null
+        return drafts.firstOrNull { it.id == origin.draftId && it.history.current == origin.edits }
+    }
+
+    fun aiEditRedo(source: Draft): Draft? {
+        val id = inlineAiRedo[source.id] ?: return null
+        return drafts.firstOrNull { it.id == id && aiEditSource(it)?.id == source.id }
+    }
+
+    fun undoAiEdit(result: Draft, source: Draft) {
+        inlineAiRedo[source.id] = result.id
+        open(source)
+    }
+
+    fun redoAiEdit(source: Draft, result: Draft) {
+        inlineAiRedo.remove(source.id)
+        open(result)
+    }
+
+    fun applyOffline(inline: Boolean = false, onApplied: () -> Unit) = work {
         val current = offlineResult ?: return@work
+        val source = selected.takeIf { inline }
         val saved = current.savedDraft
-        val draft = saved ?: withContext(Dispatchers.IO) { store.importAi(current.file, current.origin) }
+        val origin = current.origin?.let { if (source == null) it else it.copy(inlineEdit = true) }
+        val draft = saved ?: withContext(Dispatchers.IO) { store.importAi(current.file, origin) }
         if (saved == null) {
             drafts = listOf(draft) + drafts
             activities.firstOrNull { it.startedAt == pendingActivity }?.let {
@@ -321,6 +391,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { current.file.delete() }
             discardOffline()
         }
+        if (source != null) inlineAiRedo.remove(source.id)
         open(draft)
         onApplied()
     }
@@ -366,14 +437,21 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
-    fun update(history: History) {
+    fun update(history: History, onSaved: () -> Unit = {}) {
         val current = selected ?: return
-        if (current.history == history) return
+        if (current.history == history) {
+            onSaved()
+            return
+        }
         work {
             val changed = current.copy(history = history, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { store.save(changed) }
+            inlineAiRedo.remove(current.id)
             drafts = listOf(changed) + drafts.filterNot { it.id == changed.id }
-            if (selected?.id == changed.id) selected = changed
+            if (selected?.id == changed.id) {
+                selected = changed
+                onSaved()
+            }
         }
     }
 
@@ -399,16 +477,24 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun renderDraftPreview(draft: Draft, bitmap: Bitmap) = store.renderDraftEdits(draft, bitmap, draft.history.current)
 
-    suspend fun preview(draft: Draft) = withContext(Dispatchers.IO) { store.preview(draft).bitmap }
-    suspend fun exportSize(draft: Draft, format: ExportFormat, result: OfflineResult?) =
-        withContext(Dispatchers.IO) { store.exportSize(draft, format, result?.file) }
+    suspend fun renderStudioPreview(draft: Draft, bitmap: Bitmap, edits: Edits) =
+        withContext(Dispatchers.Default) {
+            store.renderDraftEdits(draft, bitmap, edits, check = { ensureActive() })
+        }
 
-    fun gallery(draft: Draft, format: ExportFormat, quality: Int, result: OfflineResult? = null) = work {
-        withContext(Dispatchers.IO) { store.saveToGallery(draft, format, quality, result?.file) }
+    suspend fun preview(draft: Draft) = withContext(Dispatchers.IO) { store.preview(draft).bitmap }
+    suspend fun canReduceExport(draft: Draft, result: OfflineResult?) =
+        withContext(Dispatchers.IO) { store.requiresReducedExport(draft, result?.file) }
+
+    suspend fun exportSize(draft: Draft, format: ExportFormat, result: OfflineResult?, reduce: Boolean) =
+        withContext(Dispatchers.IO) { store.exportSize(draft, format, result?.file, reduce) }
+
+    fun gallery(draft: Draft, format: ExportFormat, quality: Int, result: OfflineResult? = null, reduce: Boolean = false) = work {
+        withContext(Dispatchers.IO) { store.saveToGallery(draft, format, quality, result?.file, reduce) }
         message = R.string.saved
     }
 
-    fun document(id: String, format: ExportFormat, uri: Uri, quality: Int, resultPath: String? = null) = work {
+    fun document(id: String, format: ExportFormat, uri: Uri, quality: Int, resultPath: String? = null, reduce: Boolean = false) = work {
         withContext(Dispatchers.IO) {
             val result = if (resultPath == null) null else {
                 listOfNotNull(offlineResult, savedReview).firstOrNull { it.file.path == resultPath }
@@ -417,13 +503,13 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
             val draft = if (result != null) Draft(id) else {
                 store.drafts().firstOrNull { it.id == id } ?: error("Missing draft")
             }
-            store.saveToDocument(draft, format, uri, quality, result?.file)
+            store.saveToDocument(draft, format, uri, quality, result?.file, reduce)
         }
         message = R.string.saved
     }
 
-    fun share(draft: Draft, format: ExportFormat, quality: Int, result: OfflineResult? = null, openChooser: (Uri) -> Unit) = work {
-        val uri = withContext(Dispatchers.IO) { store.share(draft, format, quality, result?.file) }
+    fun share(draft: Draft, format: ExportFormat, quality: Int, result: OfflineResult? = null, reduce: Boolean = false, openChooser: (Uri) -> Unit) = work {
+        val uri = withContext(Dispatchers.IO) { store.share(draft, format, quality, result?.file, reduce) }
         openChooser(uri)
     }
 
@@ -435,6 +521,8 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 block()
             } catch (error: CancellationException) {
                 throw error
+            } catch (_: MissingModel) {
+                message = R.string.skin_edge_model_required
             } catch (_: ImageLimit) {
                 message = R.string.image_limit
             } catch (_: OutOfMemoryError) {
@@ -447,6 +535,4 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
-
-
 

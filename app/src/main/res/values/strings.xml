@@ -41,6 +41,7 @@
     <string name="offline_progress">Processed %1$d of %2$d tiles</string>
     <string name="offline_fit">Fit</string>
     <string name="offline_zoom_unavailable">Full-resolution view is unavailable. Select Fit to continue.</string>
+    <string name="offline_double_pixels" translatable="false">200%</string>
     <string name="offline_actual_pixels" translatable="false">100%</string>
     <string name="studio_dimensions">Source %1$d × %2$d · View %3$d × %4$d px</string>
     <string name="offline_comparison_dimensions">AI input %1$d × %2$d · Result %3$d × %4$d px</string>
@@ -75,7 +76,6 @@
     <string name="task_cancelled">Cancelled</string>
     <string name="retry">Retry</string>
     <string name="result_unavailable">The cached result is unavailable. Run the task again to recreate it.</string>
-    <string name="mask_selection">Select area</string>
     <string name="mask_brush">Brush</string>
     <string name="mask_eraser">Eraser</string>
     <string name="mask_pan">Pan</string>
@@ -183,6 +183,7 @@
     <string name="removal_hide_options">Hide advanced options</string>
     <string name="skin_edge_title">Refine skin edges</string>
     <string name="skin_edge_strength">Strength</string>
+    <string name="skin_edge_model_required">Install Real-ESRGAN to refine skin edges.</string>
     <string name="skin_edge_hint">Brush along the skin edge you want to refine.</string>
     <string name="skin_edge_before">Before</string>
     <string name="skin_edge_after">After</string>
@@ -216,7 +217,46 @@
     <string name="upscale_model_used">Automatic model: %1$s</string>
     <string name="upscale_above_native">Runs AI once at 4×, then interpolates to the selected size.</string>
     <string name="upscale_settings_summary">Real-ESRGAN 2× and 4×</string>
+    <string name="export_full_size">Full size</string>
+    <string name="export_smaller_size">Smaller size</string>
+    <string name="expand_title">AI Expand</string>
+    <string name="expand_left">Left</string>
+    <string name="expand_right">Right</string>
+    <string name="expand_top">Top</string>
+    <string name="expand_bottom">Bottom</string>
+    <string name="expand_amount">Added: %1$d px</string>
+    <string name="expand_generate">Generate extension</string>
+    <string name="expand_adjust">Adjust extension</string>
+    <string name="crop_free">Free</string>
+    <string name="crop_swap">Swap portrait and landscape</string>
+    <string name="crop_reset">Reset crop</string>
+    <string name="crop_pixels">Crop in pixels</string>
+    <string name="crop_width">Width (px)</string>
+    <string name="crop_height">Height (px)</string>
+    <string name="crop_suggest">Suggest crop</string>
+    <string name="crop_suggest_tight">Closer framing</string>
+    <string name="crop_suggest_wide">More surroundings</string>
+    <string name="crop_no_subject">No clear subject found. You can adjust the frame manually.</string>
+    <string name="model_crop_subject">U²-Net Small · Crop suggestions</string>
+    <string name="transform_left">Rotate left 90°</string>
+    <string name="transform_right">Rotate right 90°</string>
+    <string name="transform_horizontal">Flip horizontally</string>
+    <string name="transform_vertical">Flip vertically</string>
+    <string name="transform_straighten">Straighten</string>
+    <string name="transform_angle_range">Angle (−45° to +45°)</string>
+    <string name="transform_trim">Trim edges</string>
+    <string name="transform_keep">Keep entire image</string>
+    <string name="transform_reset">Reset rotation and flips</string>
+    <string name="transform_preview_trim">Show trimmed area</string>
+    <string name="color_light">Light</string>
+    <string name="color_chroma">Color</string>
+    <string name="color_reset_all">Reset all color adjustments</string>
+    <string name="color_reset_value">Reset %1$s</string>
+    <string name="mask_confirm">Confirm selection</string>
+    <string name="mask_reuse">Reuse last selection</string>
+    <string name="color_whole_image">Whole image</string>
+    <string name="color_local">Adjust selected area</string>
+    <string name="expand_pixels">Expansion (px)</string>
+    <string name="ai_adjust_settings">Adjust settings</string>
 </resources>
-
-
 

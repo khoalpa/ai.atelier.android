@@ -27,8 +27,9 @@ internal class MaskGeometry(width: Int, height: Int, private val edits: Edits) {
     private val sideways = edits.rotation % 180 != 0
     private val rotatedWidth = if (sideways) height else width
     private val crop = edits.crop(rotatedWidth, if (sideways) width else height)
-    val width = crop.width
-    val height = crop.height
+    private val frame = StraightenFrame(crop.width, crop.height, edits.straighten, edits.keepCorners)
+    val width = frame.width
+    val height = frame.height
 
     fun toEdited(point: MaskPoint): Offset {
         val (x, y) = point
@@ -39,13 +40,15 @@ internal class MaskGeometry(width: Int, height: Int, private val edits: Edits) {
             else -> Offset(x, y)
         }
         val horizontal = if (edits.flip) rotatedWidth - rotated.x else rotated.x
-        return Offset(horizontal - crop.x, rotated.y - crop.y)
+        val adjusted = frame.toOutput(MaskPoint(horizontal - crop.x, rotated.y - crop.y))
+        return Offset(adjusted.x, adjusted.y)
     }
 
     fun toSource(point: Offset): MaskPoint {
-        val horizontal = point.x + crop.x
+        val adjusted = frame.toInput(point.x, point.y)
+        val horizontal = adjusted.x + crop.x
         val x = if (edits.flip) rotatedWidth - horizontal else horizontal
-        val y = point.y + crop.y
+        val y = adjusted.y + crop.y
         return when (edits.rotation) {
             90 -> MaskPoint(y, sourceHeight - x)
             180 -> MaskPoint(sourceWidth - x, sourceHeight - y)

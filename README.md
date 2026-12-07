@@ -9,7 +9,7 @@ AI Atelier là ứng dụng chỉnh sửa ảnh trên Android. Studio lưu chỉ
 | Studio | Nhập ảnh, cắt, xoay, lật, chỉnh sáng, tương phản và độ bão hòa. Hoàn tác, làm lại, so sánh và kiểm tra chi tiết ở mức 100%. |
 | Tăng độ phân giải | Dùng Real-ESRGAN ở các mức 1×, 1,5×, 2×, 2,5×, 3×, 4×, 6×, 8× hoặc đặt kích thước theo pixel. |
 | Xóa vật thể | Tô vùng cần xóa, tái tạo nền bằng Big LaMa và tùy chọn phục hồi hoặc nối họa tiết. |
-| Làm rõ viền da | Tô dọc đường viền cần làm rõ, chỉnh cường độ và so sánh trước/sau ngay trong Studio. |
+| Làm rõ viền da | Dùng Real-ESRGAN trên thiết bị. Tô dọc đường viền cần làm rõ, chỉnh cường độ và so sánh trước/sau ngay trong Studio. |
 | Thư viện và Hoạt động | Mở lại bản nháp hoặc kết quả, theo dõi tác vụ và chạy lại từ lịch sử khi có tùy chọn. Xuất hoặc chia sẻ JPEG/PNG. |
 
 Xem [Hướng dẫn sử dụng](docs/USER-GUIDE.md) để bắt đầu và [Xử lý ảnh ngoại tuyến](docs/OFFLINE.md) để xem chi tiết về model và các tùy chọn tái tạo nền.

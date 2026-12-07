@@ -22,6 +22,23 @@ class MaskGeometryTest {
     }
 
     @Test
+    fun straightenPreservesSourceCoordinatesInBothFrameModes() {
+        val initial = Edits(left = 0.1f, top = 0.2f, straighten = 12.5f)
+        val point = MaskPoint(180f, 130f)
+        val trimmed = MaskGeometry(400, 300, initial)
+        val expanded = MaskGeometry(400, 300, initial.copy(keepCorners = true))
+        assertEquals(276, trimmed.width)
+        assertEquals(184, trimmed.height)
+        assertEquals(404, expanded.width)
+        assertEquals(313, expanded.height)
+        listOf(trimmed, expanded, MaskGeometry(400, 300, initial.rotate(false).flipVertical())).forEach { geometry ->
+            val restored = geometry.toSource(geometry.toEdited(point))
+            assertEquals(point.x, restored.x, 0.001f)
+            assertEquals(point.y, restored.y, 0.001f)
+        }
+    }
+
+    @Test
     fun fitMapsThroughLetterboxAndScaledPreview() {
         val geometry = MaskGeometry(4000, 2000, Edits())
         val window = fitMaskWindow(IntSize(800, 800), IntSize(400, 200), geometry)

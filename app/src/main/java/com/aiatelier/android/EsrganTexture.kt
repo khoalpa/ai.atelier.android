@@ -13,12 +13,16 @@ internal object EsrganTexture {
     private const val SCALE = 4
     private const val CORE = 96
     private const val HALO = 20
+    const val DETAIL_CONTEXT = HALO + 2
 
     fun validate(model: File) = withSession(model) { session ->
         predict(session, FloatArray(3 * 16 * 16) { 0.5f }, 16, 16) { check(it.get(0).isFinite()) }
     }
 
-    fun restore(model: File, pixels: IntArray, selection: BooleanArray, width: Int, check: () -> Unit): Boolean {
+    fun restore(
+        model: File, pixels: IntArray, selection: BooleanArray, width: Int, check: () -> Unit,
+        edgeStrength: Float? = null,
+    ): Boolean {
         val height = pixels.size / width
         val residual = FloatArray(pixels.size)
         withSession(model) { session ->
@@ -67,7 +71,7 @@ internal object EsrganTexture {
                 }
             }
         }
-        return blendEsrganDetail(pixels, selection, residual, width, check)
+        return blendEsrganDetail(pixels, selection, residual, width, edgeStrength, check)
     }
 
     private fun withSession(model: File, run: (OrtSession) -> Unit) {
@@ -93,7 +97,8 @@ internal object EsrganTexture {
 }
 
 internal fun blendEsrganDetail(
-    pixels: IntArray, selection: BooleanArray, residual: FloatArray, width: Int, check: () -> Unit,
+    pixels: IntArray, selection: BooleanArray, residual: FloatArray, width: Int,
+    edgeStrength: Float? = null, check: () -> Unit,
 ): Boolean {
     val height = pixels.size / width
     val offsets = intArrayOf(-2, 2, -2 * width, 2 * width)
@@ -111,7 +116,11 @@ internal fun blendEsrganDetail(
             val g = color ushr 8 and 255
             val b = color and 255
             val edge = offsets.maxOf { abs(textureLuma(color) - textureLuma(pixels[i + it])) }
-            val strength = (1f - edge / 36f).coerceIn(0f, 1f) * 0.55f
+            val strength = if (edgeStrength == null) {
+                (1f - edge / 36f).coerceIn(0f, 1f) * 0.55f
+            } else {
+                ((edge - 4f) / 20f).coerceIn(0f, 1f) * edgeStrength
+            }
             val detail = residual[i] - average
             if (!detail.isFinite()) continue
             val delta = (detail * strength).roundToInt().coerceIn(-12, 12)

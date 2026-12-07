@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
@@ -50,8 +51,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -109,12 +108,17 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
     var settingsFromTool by rememberSaveable { mutableStateOf(false) }
     val settingsOpen = settingsPage != null
     var showLibraryResults by rememberSaveable { mutableStateOf(false) }
-    val review = studio.savedReview ?: studio.offlineResult.takeIf { aiOpen }
+    var inlineTool by rememberSaveable { mutableStateOf<AiEditorTool?>(null) }
+    val editorState = rememberSaveableStateHolder()
+    val review = studio.savedReview ?: studio.offlineResult.takeIf { aiOpen || inlineTool != null }
     val detail = aiOpen || studio.savedReview != null
     val context = LocalContext.current
     val draft = studio.selected
+    val inlineReview = review.takeIf { inlineTool != null }
+    val undoAi = draft?.takeIf { it.history.index == 0 }?.let(studio::aiEditSource)
+    val redoAi = draft?.let(studio::aiEditRedo)
     var fullscreen by rememberSaveable(draft?.id) { mutableStateOf(false) }
-    var pixelMode by rememberSaveable(draft?.id) { mutableStateOf(false) }
+    var photoScale by rememberSaveable(draft?.id) { mutableStateOf(PhotoScale.FIT) }
     var anchorX by rememberSaveable(draft?.id) { mutableFloatStateOf(0.5f) }
     var anchorY by rememberSaveable(draft?.id) { mutableFloatStateOf(0.5f) }
     val anchor = Offset(anchorX, anchorY)
@@ -142,12 +146,13 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
     var documentResult by rememberSaveable { mutableStateOf<String?>(null) }
     var documentFormat by rememberSaveable { mutableStateOf(ExportFormat.PNG.name) }
     var documentQuality by rememberSaveable { mutableIntStateOf(95) }
+    var documentReduce by rememberSaveable { mutableStateOf(false) }
     var exportOpen by rememberSaveable(draft?.id, review?.file?.path) { mutableStateOf(false) }
     val document = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val id = documentId
         val uri = result.data?.data
         if (result.resultCode == Activity.RESULT_OK && uri != null && id != null) {
-            studio.document(id, ExportFormat.valueOf(documentFormat), uri, documentQuality, documentResult)
+            studio.document(id, ExportFormat.valueOf(documentFormat), uri, documentQuality, documentResult, documentReduce)
         }
         documentId = null
         documentResult = null
@@ -167,15 +172,22 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
                 SettingsPage.ROOT -> null
                 SettingsPage.UPSCALE -> if (settingsFromTool) null else SettingsPage.PROCESSING
                 SettingsPage.REMOVAL -> SettingsPage.PROCESSING
+                SettingsPage.MODELS -> if (settingsFromTool) null else SettingsPage.ROOT
                 else -> SettingsPage.ROOT
             }
             studio.savedReview != null && !studio.busy -> studio.closeSavedReview()
+            inlineTool != null -> if (studio.busy) {
+                if (inlineReview == null) studio.cancelOffline()
+            } else {
+                studio.discardOffline()
+                inlineTool = null
+            }
             aiOpen && (!studio.busy || review == null) -> aiOpen = false
             !detail && page != HomePage.STUDIO -> page = HomePage.STUDIO
             !detail && !studio.busy -> studio.close()
         }
     }
-    BackHandler(enabled = settingsOpen || detail || page != HomePage.STUDIO || draft != null, onBack = goBack)
+    BackHandler(enabled = settingsOpen || detail || inlineTool != null || page != HomePage.STUDIO || draft != null, onBack = goBack)
     val importPhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
     fun openDraft(item: Draft) {
@@ -193,7 +205,7 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
             if (!immersive && !settingsOpen) NavigationBar {
                 if (!detail) HomePage.entries.forEach { destination ->
                     val label = stringResource(destination.title)
-                    NavigationBarItem(selected = page == destination, onClick = { page = destination },
+                    NavigationBarItem(selected = page == destination, enabled = inlineTool == null, onClick = { page = destination },
                         icon = { ActionTooltip(label) { Icon(destination.icon, contentDescription = label) } })
                 }
             }
@@ -204,6 +216,7 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
                     val title = when {
                         settingsOpen -> stringResource(checkNotNull(settingsPage).title)
                         review != null -> stringResource(R.string.compare_title)
+                        inlineTool != null -> stringResource(checkNotNull(inlineTool).title)
                         aiOpen && removalOpen -> stringResource(R.string.removal_title)
                         aiOpen -> stringResource(R.string.ai_nav)
                         page != HomePage.STUDIO -> stringResource(page.title)
@@ -214,26 +227,26 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
                     else Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = {
-                    if (settingsOpen || detail) {
+                    if (settingsOpen || detail || inlineTool != null) {
                         ToolbarAction(Icons.AutoMirrored.Filled.ArrowBack, R.string.back, settingsOpen || !studio.busy || review == null, goBack)
                     } else if (page == HomePage.STUDIO && draft != null) {
                         ToolbarAction(Icons.AutoMirrored.Filled.ArrowBack, R.string.back, !studio.busy, goBack)
                     }
                 },
                 actions = {
-                    if (!settingsOpen && !detail && page == HomePage.STUDIO && draft != null) {
+                    if (!settingsOpen && !detail && inlineTool == null && page == HomePage.STUDIO && draft != null) {
                         val history = draft.history
-                        AtelierAction(ActionIcon.Undo, R.string.undo, enabled = !studio.busy && history.index > 0) {
-                            studio.update(history.undo())
+                        AtelierAction(ActionIcon.Undo, R.string.undo, enabled = !studio.busy && (history.index > 0 || undoAi != null)) {
+                            if (undoAi != null) studio.undoAiEdit(draft, undoAi) else studio.update(history.undo())
                         }
-                        AtelierAction(ActionIcon.Redo, R.string.redo, enabled = !studio.busy && history.index < history.entries.lastIndex) {
-                            studio.update(history.redo())
+                        AtelierAction(ActionIcon.Redo, R.string.redo, enabled = !studio.busy && (redoAi != null || history.index < history.entries.lastIndex)) {
+                            if (redoAi != null) studio.redoAiEdit(draft, redoAi) else studio.update(history.redo())
                         }
                     }
-                    if (!settingsOpen && (review != null || !detail && page == HomePage.STUDIO && draft != null)) {
+                    if (!settingsOpen && (review != null || !detail && inlineTool == null && page == HomePage.STUDIO && draft != null)) {
                         AtelierAction(ActionIcon.Export, R.string.export_photo, onClick = { exportOpen = true }, enabled = !studio.busy)
                     }
-                    if (!settingsOpen && !detail) {
+                    if (!settingsOpen && !detail && inlineTool == null) {
                         ToolbarAction(Icons.Default.Settings, R.string.settings, true) {
                             settingsFromTool = false
                             settingsPage = SettingsPage.ROOT
@@ -256,7 +269,7 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
                     settingsFromTool = true
                     settingsPage = SettingsPage.UPSCALE
                 }, fullscreen = immersive, setFullscreen = setFullscreen,
-                    pixelMode = pixelMode, selectScale = { pixelMode = it }, anchor = anchor, moveAnchor = moveAnchor,
+                    scale = photoScale, selectScale = { photoScale = it }, anchor = anchor, moveAnchor = moveAnchor,
                     removal = removalOpen,
                     retry = legacyRetry,
                     lamaContext = lamaContext, onLamaContext = { lamaContext = it },
@@ -294,18 +307,23 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
                         aiOpen = true
                     })
                 draft == null -> StudioStart(studio, importPhoto, ::openDraft)
-                else -> key(draft.id) {
-                    Editor(draft, studio, immersive, setFullscreen, pixelMode, { pixelMode = it }, anchor, moveAnchor, onEnhance = {
-                        studio.discardOffline()
-                        legacyRetryId = null
-                        removalOpen = false
-                        aiOpen = true
-                    }, onRemove = {
+                else -> editorState.SaveableStateProvider(draft.id) {
+                    Editor(draft, studio, immersive, setFullscreen, photoScale, { photoScale = it }, anchor, moveAnchor,
+                        inlineTool = inlineTool, result = inlineReview,
+                        selectAiTool = { tool ->
+                            if (tool == AiEditorTool.EXPAND) photoScale = PhotoScale.FIT
+                            if (tool == null) moveAnchor(Offset(anchor.x.coerceIn(0f, 1f), anchor.y.coerceIn(0f, 1f)))
+                            studio.discardOffline()
+                            inlineTool = tool
+                        }, applyAi = { studio.applyOffline(inline = true) { inlineTool = null } }, onAiModel = {
+                            settingsFromTool = true
+                            settingsPage = SettingsPage.UPSCALE
+                        }, onRemove = { texture ->
                         studio.discardOffline()
                         legacyRetryId = null
                         removalOpen = true
                         lamaContext = LamaContext.STANDARD
-                        restoreTexture = false
+                        restoreTexture = texture
                         useEsrgan = false
                         connectPattern = false
                         aiOpen = true
@@ -314,8 +332,8 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
             }
             val target = review?.savedDraft ?: review?.let { Draft(it.origin?.draftId ?: "result") } ?: draft
             if (exportOpen && target != null && !settingsOpen) {
-                ExportSheet(target, studio, review, studio.settings, onDismiss = { exportOpen = false }) { format, quality, share ->
-                    if (share) studio.share(target, format, quality, review) { uri ->
+                ExportSheet(target, studio, review, studio.settings, onDismiss = { exportOpen = false }) { format, quality, reduce, share ->
+                    if (share) studio.share(target, format, quality, review, reduce) { uri ->
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = format.mime
                             putExtra(Intent.EXTRA_STREAM, uri)
@@ -324,12 +342,13 @@ private fun Atelier(studio: StudioViewModel, window: Window, updateSettings: (At
                         }
                         context.startActivity(Intent.createChooser(send, context.getString(R.string.share)))
                     } else if (Build.VERSION.SDK_INT >= 29) {
-                        studio.gallery(target, format, quality, review)
+                        studio.gallery(target, format, quality, review, reduce)
                     } else {
                         documentId = target.id
                         documentResult = review?.file?.path
                         documentFormat = format.name
                         documentQuality = quality
+                        documentReduce = reduce
                         document.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE)
                             type = format.mime
@@ -457,57 +476,122 @@ internal val ViewportColor = Color(0xFF242426)
 @Composable
 private fun ColumnScope.Editor(
     draft: Draft, studio: StudioViewModel, fullscreen: Boolean, setFullscreen: (Boolean) -> Unit,
-    pixelMode: Boolean, selectScale: (Boolean) -> Unit, anchor: Offset, moveAnchor: (Offset) -> Unit,
-    onEnhance: () -> Unit, onRemove: () -> Unit,
+    scale: PhotoScale, selectScale: (PhotoScale) -> Unit, anchor: Offset, moveAnchor: (Offset) -> Unit,
+    inlineTool: AiEditorTool?, result: OfflineResult?, selectAiTool: (AiEditorTool?) -> Unit,
+    applyAi: () -> Unit, onAiModel: () -> Unit, onRemove: (Boolean) -> Unit,
 ) {
     val history = draft.history
+    var edge by rememberSaveable { mutableStateOf(ExpandEdge.RIGHT) }
+    var pixels by rememberSaveable { mutableIntStateOf(0) }
+    var showInput by rememberSaveable(result?.file?.path) { mutableStateOf(false) }
     var edgeStrength by remember { mutableStateOf(0.4f) }
-    val original by produceState<Bitmap?>(null, draft.id) { value = imageOrNull { studio.preview(draft) } }
+    val originalLoad by produceState<Result<Bitmap>?>(null, draft.id) {
+        val bitmap = imageOrNull { studio.preview(draft) }
+        value = if (bitmap != null) Result.success(bitmap)
+            else Result.failure(IllegalStateException("Unable to decode preview"))
+    }
+    val original = originalLoad?.getOrNull()
     var editing by remember { mutableStateOf<Edits?>(null) }
     var tool by remember { mutableStateOf<Tool?>(null) }
+    var showTrim by remember(tool) { mutableStateOf(false) }
     var selection by remember(draft.id, history) { mutableStateOf<History?>(null) }
+    var colorStrokes by remember(history) { mutableStateOf<List<MaskStroke>>(emptyList()) }
     var erase by remember { mutableStateOf(false) }
     var moveOnly by remember { mutableStateOf(false) }
     var showMask by remember { mutableStateOf(true) }
     var brushSize by remember { mutableStateOf(0.025f) }
     var before by rememberSaveable { mutableStateOf(false) }
     var previewFailed by remember { mutableStateOf(false) }
+    fun openSelection(strokes: List<MaskStroke> = emptyList()) {
+        selection = History(listOf(Edits(mask = strokes)))
+        before = false
+        erase = false
+        moveOnly = false
+        showMask = true
+    }
     LaunchedEffect(history) {
         if (editing != null) {
             editing = null
             tool = null
         }
-        if ((tool == Tool.SELECTION || tool == Tool.SKIN_EDGE) && selection == null) tool = null
+        if ((tool == Tool.REMOVE || tool == Tool.TEXTURE || tool == Tool.SKIN_EDGE) && selection == null) tool = null
     }
-    BackHandler(enabled = tool != null) { editing = null; selection = null; tool = null; before = false }
+    BackHandler(enabled = tool != null) {
+        if (tool != Tool.COLOR || selection == null) {
+            editing = null
+            tool = null
+        }
+        selection = null
+        before = false
+    }
     val workingEdits = editing ?: history.current
     val source by produceState<RegionImage?>(null, draft.id) {
         value = imageOrNull { studio.regionImage(draft, Edits()) }
     }
+    if (tool == Tool.CROP && source != null) {
+        val initial = history.current
+        val uncropped = remember(initial) {
+            initial.copy(left = 0f, right = 0f, top = 0f, bottom = 0f, mask = emptyList(), straighten = 0f)
+        }
+        val bitmap by produceState<Bitmap?>(null, draft.id, original, uncropped) {
+            value = original?.let { input -> imageOrNull { studio.renderStudioPreview(draft, input, uncropped) } }
+        }
+        val image = checkNotNull(source)
+        val sideways = initial.rotation % 180 != 0
+        CropEditor(bitmap, if (sideways) image.height else image.width,
+            if (sideways) image.width else image.height, initial, studio,
+            cancel = { tool = null },
+            apply = { studio.update(history.push(it)); tool = null })
+        return
+    }
     val skinEdgeOpen = tool == Tool.SKIN_EDGE
+    val colorOpen = tool == Tool.COLOR
+    val edgeModelReady = studio.modelStatus(LocalModel.ESRGAN).ready
+    val showEdgeModel = !edgeModelReady && (skinEdgeOpen || workingEdits.skinEdges.isNotEmpty())
     val edgeStrokes = selection?.current?.mask.orEmpty()
     val stagedEffect = SkinEdgeEdit(edgeStrength, edgeStrokes)
-    val baselineEdits = remember(workingEdits) { workingEdits.copy(mask = emptyList()) }
-    val edits = if (skinEdgeOpen && edgeStrength > 0f && edgeStrokes.any { !it.erase }) {
+    val localColor = colorOpen && colorStrokes.isNotEmpty()
+    val colorChanged = workingEdits.brightness != 0f || workingEdits.contrast != 0f || workingEdits.saturation != 0f
+    val appliedColor = if (localColor) {
+        val current = history.current
+        val effect = LocalColorEdit(workingEdits.brightness, workingEdits.contrast, workingEdits.saturation, colorStrokes)
+        if (colorChanged) current.copy(localColors = current.localColors + effect, mask = colorStrokes) else current
+    } else workingEdits
+    val baselineEdits = remember(appliedColor) { appliedColor.copy(mask = emptyList()) }
+    val edits = if (skinEdgeOpen && edgeModelReady && edgeStrength > 0f && edgeStrokes.any { !it.erase }) {
         baselineEdits.copy(skinEdges = baselineEdits.skinEdges + stagedEffect)
     } else baselineEdits
+    val trimPreview = tool == Tool.TRANSFORM && showTrim && !before &&
+        !edits.keepCorners && edits.straighten != 0f && scale == PhotoScale.FIT
     val previewEdits = when {
+        trimPreview -> edits.copy(keepCorners = true)
         !before -> edits
         tool == null -> Edits()
         else -> history.current.copy(mask = emptyList())
     }
-    val edited by key(original, source, previewEdits) {
+    var lastPreview by remember(draft.id, history, tool, original) { mutableStateOf<Bitmap?>(null) }
+    val colorBaselineEdits = remember(history) { history.current.copy(mask = emptyList()) }
+    var colorBaseline by remember(draft.id, history, tool, original) { mutableStateOf<Bitmap?>(null) }
+    val edited by key(original, draft.id, previewEdits, edgeModelReady) {
         produceState<Bitmap?>(null) {
             val input = original
             if (input != null) {
                 previewFailed = false
-                value = imageOrNull { withContext(Dispatchers.Default) { renderEdits(input, previewEdits,
-                    sourceWidth = source?.width ?: input.width, sourceHeight = source?.height ?: input.height) } }
+                value = if (previewEdits == Edits()) input
+                    else imageOrNull { studio.renderStudioPreview(draft, input, previewEdits) }
                 previewFailed = value == null
+                if ((tool == Tool.TRANSFORM || colorOpen) && !before && value != null) lastPreview = value
+                if (colorOpen && previewEdits == colorBaselineEdits && value != null) colorBaseline = value
             }
         }
     }
-    val displayed = if (before && tool == null) original else edited ?: original
+    val displayed = when {
+        before && tool == null -> original
+        before && colorOpen -> edited ?: colorBaseline
+        (tool == Tool.TRANSFORM || colorOpen) && !before && edited == null && !previewFailed -> lastPreview ?: original
+        previewEdits.skinEdges.isNotEmpty() -> edited
+        else -> edited ?: original
+    }
     val label = stringResource(when {
         skinEdgeOpen && before -> R.string.skin_edge_before
         skinEdgeOpen -> R.string.skin_edge_after
@@ -518,8 +602,8 @@ private fun ColumnScope.Editor(
         source?.let { MaskGeometry(it.width, it.height, previewEdits) }
     }
     val maskHistory = selection
-    val strokes = maskHistory?.current?.mask ?: workingEdits.mask
-    val brushOpen = (tool == Tool.SELECTION || skinEdgeOpen) && maskHistory != null
+    val strokes = maskHistory?.current?.mask.orEmpty()
+    val brushOpen = maskHistory != null
     val overlay: (@Composable ((IntSize) -> MaskWindow) -> Unit)? =
         if (!before && geometry != null && (brushOpen || strokes.isNotEmpty())) {
             { window ->
@@ -529,26 +613,73 @@ private fun ColumnScope.Editor(
                 }
             }
         } else null
-    val region = if (previewEdits == Edits()) source else key(previewEdits) {
+    val region = if (scale == PhotoScale.FIT) null else if (previewEdits == Edits()) source else key(previewEdits, edgeModelReady) {
         val editedRegion by produceState<RegionImage?>(null, draft.id) {
             value = imageOrNull { studio.regionImage(draft, previewEdits) }
         }
         editedRegion
     }
-    PhotoWorkspace(fullscreen, setFullscreen, pixelMode, { selectScale(it); moveOnly = false },
+    val expansionOpen = inlineTool == AiEditorTool.EXPAND
+    val adjustExpansion = expansionOpen && result == null
+    val input = geometry?.let { UpscaleSize(it.width, it.height) }
+    val expansion = input?.let { Expansion(edge, pixels.coerceIn(0, expansionLimit(it, edge))) }
+    val showOriginalResult = showInput && result?.original != null
+    PhotoWorkspace(fullscreen, setFullscreen, scale, { selectScale(it); moveOnly = false },
+        showScale = !adjustExpansion,
+        scrollKey = inlineTool to (result != null),
         image = { viewport ->
-            if (pixelMode && region != null) {
-                RegionViewport(region, label, anchor, moveAnchor, viewport, pan = before || !brushOpen || moveOnly || !showMask) { x, y ->
-                    overlay?.invoke { pixelMaskWindow(x, y) }
+            if (result != null) {
+                val comparisonLabel = stringResource(if (showOriginalResult) R.string.compare_before else R.string.compare_after)
+                val offset = if (expansionOpen && !showOriginalResult) {
+                    Offset((expansion?.left() ?: 0).toFloat(), (expansion?.top() ?: 0).toFloat())
+                } else Offset.Zero
+                val dimensions = if (expansionOpen && !showOriginalResult) Offset(result.width.toFloat(), result.height.toFloat())
+                    else Offset(result.inputWidth.toFloat(), result.inputHeight.toFloat())
+                val resultAnchor = if (expansionOpen) Offset(
+                    (anchor.x * result.inputWidth + offset.x) / dimensions.x,
+                    (anchor.y * result.inputHeight + offset.y) / dimensions.y,
+                ) else anchor
+                if (expansionOpen && scale == PhotoScale.FIT && expansion != null) {
+                    val output = !showOriginalResult
+                    val bitmap = if (output) result.enhanced else checkNotNull(result.original)
+                    ExpansionViewport(viewport, bitmap, UpscaleSize(result.inputWidth, result.inputHeight),
+                        expansion, comparisonLabel, enabled = false, setPixels = {},
+                        comparison = true, expandedResult = output)
+                } else OfflineResultImage(result, showOriginalResult, comparisonLabel, viewport, scale, resultAnchor) { point ->
+                    if (expansionOpen) moveAnchor(Offset(
+                        (point.x * dimensions.x - offset.x) / result.inputWidth,
+                        (point.y * dimensions.y - offset.y) / result.inputHeight,
+                    )) else moveAnchor(point)
+                }
+            } else if (adjustExpansion && input != null && expansion != null && displayed != null && !previewFailed) {
+                ExpansionViewport(viewport, displayed, input, expansion, label,
+                    enabled = !studio.busy, setPixels = { pixels = it })
+            } else if (scale != PhotoScale.FIT && region != null) {
+                RegionViewport(region, label, anchor, moveAnchor, viewport, scale.factor, pan = before || !brushOpen || moveOnly || !showMask, preview = displayed) { x, y ->
+                    overlay?.invoke { pixelMaskWindow(x, y, scale.factor) }
                 }
             } else {
                 Box(viewport, contentAlignment = Alignment.Center) {
                     when {
-                        pixelMode -> Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
+                        originalLoad == null -> LinearProgressIndicator()
+                        scale != PhotoScale.FIT -> Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
+                        displayed == null && previewEdits.skinEdges.isNotEmpty() && edgeModelReady && !previewFailed ->
+                            LinearProgressIndicator()
+                        displayed == null && colorOpen && !previewFailed -> LinearProgressIndicator()
                         displayed == null || previewFailed && !before -> Text(stringResource(R.string.preview_unavailable), color = Color.White)
                         else -> {
                             Image(displayed.asImageBitmap(), label,
                                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            if (tool == Tool.TRANSFORM && !before) {
+                                val trimFrame = if (trimPreview && edited != null && original != null) {
+                                    val input = checkNotNull(original)
+                                    val sideways = edits.rotation % 180 != 0
+                                    val crop = if (sideways) edits.crop(input.height, input.width)
+                                        else edits.crop(input.width, input.height)
+                                    StraightenFrame(crop.width, crop.height, edits.straighten, false)
+                                } else null
+                                StraightenGrid(displayed.width, displayed.height, trimFrame)
+                            }
                             if (geometry != null && (edited != null || edits == Edits())) overlay?.invoke {
                                 fitMaskWindow(it, IntSize(displayed.width, displayed.height), geometry)
                             }
@@ -558,19 +689,42 @@ private fun ColumnScope.Editor(
             }
         },
         compare = {
-            val comparisonLabel = when {
-                tool != null && before -> R.string.compare_after
-                tool != null -> R.string.compare_before
-                before -> R.string.show_edited
-                else -> R.string.show_original
-            }
-            AtelierAction(ActionIcon.Compare, comparisonLabel, selected = before, enabled = original != null) {
-                before = !before
-                if (skinEdgeOpen) showMask = false
+            if (inlineTool != null) {
+                if (result?.original != null) {
+                    AtelierAction(ActionIcon.Compare,
+                        if (showOriginalResult) R.string.compare_after else R.string.compare_before,
+                        selected = showOriginalResult) { showInput = !showOriginalResult }
+                }
+            } else if (colorOpen) {
+                ColorCompare(before, original != null) { before = it }
+            } else {
+                val comparisonLabel = when {
+                    tool != null && before -> R.string.compare_after
+                    tool != null -> R.string.compare_before
+                    before -> R.string.show_edited
+                    else -> R.string.show_original
+                }
+                AtelierAction(ActionIcon.Compare, comparisonLabel, selected = before, enabled = original != null) {
+                    before = !before
+                    if (skinEdgeOpen) showMask = false
+                }
             }
         },
         footer = {
-            if (brushOpen) {
+            if (inlineTool != null) {
+                if (studio.busy) {
+                    if (result == null) AtelierAction(ActionIcon.Close, R.string.cancel, onClick = studio::cancelOffline)
+                } else {
+                    AtelierAction(ActionIcon.Close, R.string.cancel) { selectAiTool(null) }
+                    if (result != null) {
+                        AtelierAction(ActionIcon.Sliders, R.string.ai_adjust_settings) {
+                            studio.discardOffline()
+                            if (expansionOpen) selectScale(PhotoScale.FIT)
+                        }
+                        AtelierAction(ActionIcon.Check, R.string.apply_edit, emphasis = true, onClick = applyAi)
+                    }
+                }
+            } else if (brushOpen) {
                 AtelierAction(ActionIcon.Undo, R.string.undo, enabled = maskHistory.index > 0) { selection = maskHistory.undo() }
                 AtelierAction(ActionIcon.Redo, R.string.redo, enabled = maskHistory.index < maskHistory.entries.lastIndex) {
                     selection = maskHistory.redo()
@@ -578,27 +732,52 @@ private fun ColumnScope.Editor(
                 Spacer(Modifier.weight(1f))
                 AtelierAction(ActionIcon.Close, R.string.cancel) {
                     selection = null
-                    tool = null
+                    if (!colorOpen) tool = null
                     before = false
                 }
-                AtelierAction(ActionIcon.Check, R.string.apply_edit, emphasis = true,
-                    enabled = !studio.busy && (!skinEdgeOpen || edits != baselineEdits)) {
-                    val applied = if (skinEdgeOpen) history.current.copy(skinEdges = edits.skinEdges)
-                        else maskHistory.current
-                    studio.update(history.push(applied))
+                AtelierAction(ActionIcon.Check, if (skinEdgeOpen) R.string.apply_edit else R.string.mask_confirm,
+                    emphasis = true, enabled = !studio.busy && strokes.any { !it.erase } &&
+                        (!skinEdgeOpen || edgeModelReady && edited != null && edits != baselineEdits)) {
+                    when {
+                        colorOpen -> {
+                            if (!localColor) editing = history.current.copy(brightness = 0f, contrast = 0f, saturation = 0f)
+                            colorStrokes = strokes
+                        }
+                        skinEdgeOpen -> studio.update(history.push(history.current.copy(skinEdges = edits.skinEdges, mask = strokes)))
+                        else -> {
+                            val texture = tool == Tool.TEXTURE
+                            studio.update(history.push(history.current.copy(mask = strokes))) { onRemove(texture) }
+                        }
+                    }
                     selection = null
-                    tool = null
+                    if (!colorOpen) tool = null
                     before = false
                 }
             } else if (tool != null && editing != null) {
                 val staged = editing ?: history.current
+                if (tool == Tool.TRANSFORM) {
+                    AtelierAction(ActionIcon.Refresh, R.string.transform_reset, enabled = staged != history.current) {
+                        editing = history.current
+                        before = false
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
+                if (colorOpen) {
+                    val reset = staged.copy(brightness = 0f, contrast = 0f, saturation = 0f)
+                    AtelierAction(ActionIcon.Refresh, R.string.color_reset_all, enabled = staged != reset) {
+                        editing = reset
+                        before = false
+                    }
+                    Spacer(Modifier.weight(1f))
+                }
                 AtelierAction(ActionIcon.Close, R.string.cancel) {
                     editing = null
                     tool = null
                     before = false
                 }
-                AtelierAction(ActionIcon.Check, R.string.apply_edit, emphasis = true, enabled = !studio.busy) {
-                    studio.update(history.push(staged))
+                AtelierAction(ActionIcon.Check, R.string.apply_edit, emphasis = true,
+                    enabled = !studio.busy && (!colorOpen || appliedColor != history.current && edited != null)) {
+                    studio.update(history.push(if (colorOpen) appliedColor else staged))
                     editing = null
                     tool = null
                     before = false
@@ -606,14 +785,53 @@ private fun ColumnScope.Editor(
             }
         },
     ) {
+        if (inlineTool != null) {
+            if (studio.busy) {
+                val progress = studio.offlineProgress
+                if (progress == null || progress.second == 0) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.offline_preparing))
+                } else {
+                    LinearProgressIndicator(progress = { progress.first.toFloat() / progress.second },
+                        modifier = Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.offline_progress, progress.first, progress.second))
+                }
+            }
+            if (result != null) {
+                Text(stringResource(R.string.pixel_dimensions,
+                    if (showOriginalResult) result.inputWidth else result.width,
+                    if (showOriginalResult) result.inputHeight else result.height))
+            }
+            if (inlineTool == AiEditorTool.UPSCALE) {
+                UpscaleOptions(studio, draft, visible = result == null, onModel = onAiModel)
+            } else if (!studio.busy && result == null && input != null && expansion != null && displayed != null && !previewFailed) {
+                ExpansionControls(studio, input, expansion, { edge = it }, { pixels = it }) {
+                    studio.expandOffline(draft, expansion)
+                }
+            }
+            return@PhotoWorkspace
+        }
         if (studio.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (showEdgeModel) {
+            Text(stringResource(R.string.skin_edge_model_required), style = MaterialTheme.typography.bodySmall)
+            ModelControls(studio, LocalModel.ESRGAN)
+        }
         val originalRegion = source
-        if (originalRegion != null && region != null) {
+        if (originalRegion != null && geometry != null) {
+            val output = if (trimPreview) MaskGeometry(originalRegion.width, originalRegion.height, workingEdits)
+                else geometry
             Text(stringResource(R.string.studio_dimensions, originalRegion.width, originalRegion.height,
-                region.width, region.height), style = MaterialTheme.typography.labelMedium)
+                output.width, output.height), style = MaterialTheme.typography.labelMedium)
         }
         if (brushOpen) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (history.current.mask.any { !it.erase } && strokes != history.current.mask) {
+                    AtelierAction(ActionIcon.Selection, R.string.mask_reuse) {
+                        selection = maskHistory.push(maskHistory.current.copy(mask = history.current.mask))
+                        showMask = true
+                        before = false
+                    }
+                }
                 AtelierAction(ActionIcon.Brush, R.string.mask_brush, selected = !erase && !moveOnly) {
                     erase = false
                     moveOnly = false
@@ -626,7 +844,7 @@ private fun ColumnScope.Editor(
                     showMask = true
                     before = false
                 }
-                if (pixelMode) {
+                if (scale != PhotoScale.FIT) {
                     AtelierAction(ActionIcon.Pan, R.string.mask_pan, selected = moveOnly) { moveOnly = !moveOnly }
                 }
                 AtelierAction(if (showMask) ActionIcon.Eye else ActionIcon.EyeOff,
@@ -649,19 +867,28 @@ private fun ColumnScope.Editor(
         } else if (tool != null && editing != null) {
             val staged = editing ?: history.current
             if (tool == Tool.TRANSFORM) {
-                Row {
-                    AtelierAction(ActionIcon.Rotate, R.string.rotate, onClick = { editing = staged.rotate() })
-                    AtelierAction(ActionIcon.Flip, R.string.flip, onClick = { editing = staged.mirror() })
+                TransformControls(staged, showTrim && scale == PhotoScale.FIT, {
+                    if (scale != PhotoScale.FIT) selectScale(PhotoScale.FIT)
+                    showTrim = !showTrim || scale != PhotoScale.FIT
+                    before = false
+                }) {
+                    editing = it
+                    before = false
                 }
-            } else if (tool == Tool.CROP) {
-                Control(R.string.crop_left, staged.left, 0f..(0.9f - staged.right)) { editing = staged.copy(left = it) }
-                Control(R.string.crop_right, staged.right, 0f..(0.9f - staged.left)) { editing = staged.copy(right = it) }
-                Control(R.string.crop_top, staged.top, 0f..(0.9f - staged.bottom)) { editing = staged.copy(top = it) }
-                Control(R.string.crop_bottom, staged.bottom, 0f..(0.9f - staged.top)) { editing = staged.copy(bottom = it) }
             } else {
-                Control(R.string.brightness, staged.brightness, -0.5f..0.5f) { editing = staged.copy(brightness = it) }
-                Control(R.string.contrast, staged.contrast, -0.9f..1f) { editing = staged.copy(contrast = it) }
-                Control(R.string.saturation, staged.saturation, -1f..1f) { editing = staged.copy(saturation = it) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !localColor, onClick = {
+                        colorStrokes = emptyList()
+                        editing = history.current
+                        before = false
+                    }, enabled = localColor, label = { Text(stringResource(R.string.color_whole_image)) })
+                    FilterChip(selected = localColor, onClick = { openSelection(colorStrokes) },
+                        enabled = geometry != null, label = { Text(stringResource(R.string.color_local)) })
+                }
+                ColorControls(staged) {
+                    editing = it
+                    before = false
+                }
             }
         } else {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -670,34 +897,44 @@ private fun ColumnScope.Editor(
                     horizontalArrangement = Arrangement.Center,
                 ) {
                     AtelierAction(ActionIcon.Crop, R.string.crop,
-                        enabled = !studio.busy, onClick = { before = false; editing = workingEdits; tool = Tool.CROP })
+                        enabled = !studio.busy && original != null && source != null, onClick = { before = false; tool = Tool.CROP })
                     AtelierAction(ActionIcon.Rotate, R.string.rotate_flip,
                         enabled = !studio.busy, onClick = { before = false; editing = workingEdits; tool = Tool.TRANSFORM })
                     AtelierAction(ActionIcon.Sliders, R.string.color,
-                        enabled = !studio.busy, onClick = { before = false; editing = workingEdits; tool = Tool.COLOR })
-                    AtelierAction(ActionIcon.Selection, R.string.mask_selection,
-                        enabled = !studio.busy && original != null && geometry != null, onClick = {
-                        before = false
-                        selection = History(listOf(workingEdits))
-                        erase = false
-                        moveOnly = false
-                        showMask = true
-                        tool = Tool.SELECTION
-                    })
+                        enabled = !studio.busy && original != null,
+                        onClick = {
+                            before = false
+                            colorStrokes = emptyList()
+                            editing = workingEdits
+                            tool = Tool.COLOR
+                        })
                     AtelierAction(ActionIcon.Upscale, R.string.ai_enhance,
-                        enabled = !studio.busy && original != null, onClick = onEnhance)
+                        enabled = !studio.busy && displayed != null && !previewFailed) {
+                        before = false
+                        selectAiTool(AiEditorTool.UPSCALE)
+                    }
+                    AtelierAction(ActionIcon.Expand, R.string.expand_title,
+                        enabled = !studio.busy && displayed != null && geometry != null && !previewFailed) {
+                        before = false
+                        edge = ExpandEdge.RIGHT
+                        pixels = 0
+                        selectAiTool(AiEditorTool.EXPAND)
+                    }
                     AtelierAction(ActionIcon.SkinEdge, R.string.skin_edge_title,
                         enabled = !studio.busy && original != null && geometry != null) {
-                        before = false
                         edgeStrength = 0.4f
-                        selection = History(listOf(workingEdits))
-                        erase = false
-                        moveOnly = false
-                        showMask = true
+                        openSelection()
                         tool = Tool.SKIN_EDGE
                     }
-                    if (workingEdits.mask.any { !it.erase }) {
-                        AtelierAction(ActionIcon.RemoveObject, R.string.removal_title, onClick = onRemove, enabled = !studio.busy)
+                    AtelierAction(ActionIcon.RemoveObject, R.string.removal_title,
+                        enabled = !studio.busy && original != null && geometry != null) {
+                        openSelection()
+                        tool = Tool.REMOVE
+                    }
+                    AtelierAction(ActionIcon.Texture, R.string.removal_restore_texture,
+                        enabled = !studio.busy && original != null && geometry != null) {
+                        openSelection()
+                        tool = Tool.TEXTURE
                     }
                 }
             }
@@ -709,15 +946,21 @@ private fun ColumnScope.Editor(
 @Composable
 private fun ExportSheet(
     draft: Draft, studio: StudioViewModel, result: OfflineResult?, defaults: AtelierSettings, onDismiss: () -> Unit,
-    onExport: (ExportFormat, Int, Boolean) -> Unit,
+    onExport: (ExportFormat, Int, Boolean, Boolean) -> Unit,
 ) {
     var format by rememberSaveable { mutableStateOf(defaults.format) }
     var quality by rememberSaveable { mutableFloatStateOf(defaults.jpegQuality.toFloat()) }
-    val size by produceState<Result<ExportSize>?>(null, draft, result, format) {
-        value = null
-        val dimensions = imageOrNull { studio.exportSize(draft, format, result) }
-        value = dimensions?.let { Result.success(it) }
-            ?: Result.failure(IllegalStateException("Export dimensions unavailable"))
+    var reduce by rememberSaveable { mutableStateOf(false) }
+    val canReduce by produceState(false, draft, result) {
+        value = imageOrNull { studio.canReduceExport(draft, result) } == true
+    }
+    val reducedExport = canReduce && reduce
+    val size by key(draft, result, format, reducedExport) {
+        produceState<Result<ExportSize>?>(null) {
+            val dimensions = imageOrNull { studio.exportSize(draft, format, result, reducedExport) }
+            value = dimensions?.let { Result.success(it) }
+                ?: Result.failure(IllegalStateException("Export dimensions unavailable"))
+        }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp)
@@ -732,6 +975,14 @@ private fun ExportSheet(
                 Text(stringResource(R.string.jpeg_quality, quality.roundToInt()))
                 Slider(value = quality, onValueChange = { quality = it }, valueRange = 1f..100f)
             }
+            if (canReduce) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !reduce, onClick = { reduce = false },
+                        label = { Text(stringResource(R.string.export_full_size)) })
+                    FilterChip(selected = reduce, onClick = { reduce = true },
+                        label = { Text(stringResource(R.string.export_smaller_size)) })
+                }
+            }
             val output = size?.getOrNull()
             when {
                 output != null -> {
@@ -744,19 +995,23 @@ private fun ExportSheet(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 AtelierAction(ActionIcon.Share, R.string.share, enabled = output != null && !studio.busy, onClick = {
                     onDismiss()
-                    onExport(format, quality.roundToInt(), true)
+                    onExport(format, quality.roundToInt(), reducedExport, true)
                 })
                 AtelierAction(ActionIcon.Save, R.string.save_photo, emphasis = true,
                     enabled = output != null && !studio.busy, onClick = {
                     onDismiss()
-                    onExport(format, quality.roundToInt(), false)
+                    onExport(format, quality.roundToInt(), reducedExport, false)
                 })
             }
         }
     }
 }
 
-private enum class Tool { CROP, TRANSFORM, COLOR, SELECTION, SKIN_EDGE }
+private enum class AiEditorTool(val title: Int) {
+    UPSCALE(R.string.ai_enhance), EXPAND(R.string.expand_title),
+}
+
+private enum class Tool { CROP, TRANSFORM, COLOR, REMOVE, TEXTURE, SKIN_EDGE }
 
 @Composable
 private fun Control(label: Int, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
@@ -773,5 +1028,4 @@ internal suspend fun <T> imageOrNull(block: suspend () -> T): T? = try {
 } catch (_: Exception) {
     null
 }
-
 

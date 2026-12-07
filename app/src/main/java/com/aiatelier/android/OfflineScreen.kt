@@ -15,10 +15,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
@@ -41,7 +45,7 @@ internal data class OfflineResult(
 internal fun OfflineScreen(
     studio: StudioViewModel, draft: Draft?, result: OfflineResult?, onApply: () -> Unit, onModel: () -> Unit,
     fullscreen: Boolean, setFullscreen: (Boolean) -> Unit,
-    pixelMode: Boolean, selectScale: (Boolean) -> Unit, anchor: Offset, moveAnchor: (Offset) -> Unit,
+    scale: PhotoScale, selectScale: (PhotoScale) -> Unit, anchor: Offset, moveAnchor: (Offset) -> Unit,
     removal: Boolean = false,
     retry: UpscaleActivity?,
     lamaContext: LamaContext, onLamaContext: (LamaContext) -> Unit,
@@ -53,33 +57,8 @@ internal fun OfflineScreen(
     val original = showOriginal && result?.original != null
     if (result != null) {
         val label = stringResource(if (original) R.string.compare_before else R.string.compare_after)
-        PhotoWorkspace(fullscreen, setFullscreen, pixelMode, selectScale, image = { viewport ->
-            if (pixelMode) {
-                if (original && result.originalRegion != null) {
-                    RegionViewport(result.originalRegion, label, anchor, moveAnchor, viewport)
-                } else if (original) {
-                    PixelImage(result.original, label, anchor, moveAnchor, viewport)
-                } else {
-                    val source by produceState<RegionImage?>(null, result.file) {
-                        value = imageOrNull { withContext(Dispatchers.IO) {
-                            RegionImage(result.file, Edits(), correctExif = false)
-                        } }
-                    }
-                    val image = source
-                    if (image != null) {
-                        RegionViewport(image, label, anchor, moveAnchor, viewport)
-                    } else {
-                        Box(viewport, contentAlignment = Alignment.Center) {
-                            Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
-                        }
-                    }
-                }
-            } else {
-                Image(
-                    (if (original) result.original ?: result.enhanced else result.enhanced).asImageBitmap(),
-                    label, viewport, contentScale = ContentScale.Fit,
-                )
-            }
+        PhotoWorkspace(fullscreen, setFullscreen, scale, selectScale, image = { viewport ->
+            OfflineResultImage(result, original, label, viewport, scale, anchor, moveAnchor)
         }, compare = {
             if (result.original != null) {
                 val comparison = if (original) R.string.compare_after else R.string.compare_before
@@ -120,7 +99,40 @@ internal fun OfflineScreen(
     } else {
         UpscaleControls(studio, draft, onModel, removal, retry,
             lamaContext, onLamaContext, restoreTexture, onRestoreTexture, useEsrgan, onUseEsrgan,
-            connectPattern, onConnectPattern, fullscreen, setFullscreen, pixelMode, selectScale, anchor, moveAnchor)
+            connectPattern, onConnectPattern, fullscreen, setFullscreen, scale, selectScale, anchor, moveAnchor)
+    }
+}
+
+@Composable
+internal fun OfflineResultImage(
+    result: OfflineResult, original: Boolean, label: String, viewport: Modifier,
+    scale: PhotoScale, anchor: Offset, moveAnchor: (Offset) -> Unit,
+) {
+    if (scale != PhotoScale.FIT) {
+        if (original && result.originalRegion != null) {
+            RegionViewport(result.originalRegion, label, anchor, moveAnchor, viewport, scale.factor, preview = result.original)
+        } else if (original && result.original != null) {
+            PixelImage(result.original, label, anchor, moveAnchor, viewport, scale.factor)
+        } else {
+            val source by produceState<RegionImage?>(null, result.file) {
+                value = imageOrNull { withContext(Dispatchers.IO) {
+                    RegionImage(result.file, Edits(), correctExif = false)
+                } }
+            }
+            val image = source
+            if (image != null) {
+                RegionViewport(image, label, anchor, moveAnchor, viewport, scale.factor, preview = result.enhanced)
+            } else {
+                Box(viewport, contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
+                }
+            }
+        }
+    } else {
+        Image(
+            (if (original) result.original ?: result.enhanced else result.enhanced).asImageBitmap(),
+            label, viewport, contentScale = ContentScale.Fit,
+        )
     }
 }
 
@@ -134,7 +146,7 @@ private fun UpscaleControls(
     useEsrgan: Boolean, onUseEsrgan: (Boolean) -> Unit,
     connectPattern: Boolean, onConnectPattern: (Boolean) -> Unit,
     fullscreen: Boolean, setFullscreen: (Boolean) -> Unit,
-    pixelMode: Boolean, selectScale: (Boolean) -> Unit, anchor: Offset, moveAnchor: (Offset) -> Unit,
+    scale: PhotoScale, selectScale: (PhotoScale) -> Unit, anchor: Offset, moveAnchor: (Offset) -> Unit,
 ) {
     var manualDonor by rememberSaveable(draft.id) { mutableStateOf(false) }
     var donor by rememberSaveable(draft.id) { mutableStateOf<DonorArea?>(null) }
@@ -178,20 +190,20 @@ private fun UpscaleControls(
         if (image != null) {
             SelectionOverlay(image, draft.history.current.mask, true, false, false, 0f, window) {}
             if (sampleEnabled) {
-                DonorOverlay(donor, !studio.busy && (!pixelMode || !panSample), window, invalid = sampleError) { donor = it }
+                DonorOverlay(donor, !studio.busy && (scale == PhotoScale.FIT || !panSample), window, invalid = sampleError) { donor = it }
             }
         }
     }
     val label = stringResource(R.string.edited)
-    PhotoWorkspace(fullscreen, setFullscreen, pixelMode, selectScale, image = { viewport ->
+    PhotoWorkspace(fullscreen, setFullscreen, scale, selectScale, image = { viewport ->
         val image = region
-        if (pixelMode && image != null) {
-            RegionViewport(image, label, anchor, moveAnchor, viewport, pan = !sampleEnabled || panSample) { x, y ->
-                mask { pixelMaskWindow(x, y) }
+        if (scale != PhotoScale.FIT && image != null) {
+            RegionViewport(image, label, anchor, moveAnchor, viewport, scale.factor, pan = !sampleEnabled || panSample, preview = preview) { x, y ->
+                mask { pixelMaskWindow(x, y, scale.factor) }
             }
         } else {
             Box(viewport, contentAlignment = Alignment.Center) {
-                if (pixelMode) {
+                if (scale != PhotoScale.FIT) {
                     Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
                 } else {
                     val bitmap = preview
@@ -206,7 +218,7 @@ private fun UpscaleControls(
             }
         }
     }, compare = {
-        if (sampleEnabled && pixelMode) {
+        if (sampleEnabled && scale != PhotoScale.FIT) {
             AtelierAction(ActionIcon.Pan, R.string.mask_pan, selected = panSample) { panSample = !panSample }
         }
     }, footer = {
@@ -295,7 +307,7 @@ private fun UpscaleControls(
             }
         }
         if (!removal) {
-            UpscaleOptions(studio, draft, retry, onModel)
+            UpscaleOptions(studio, draft, retry, onModel = onModel)
         }
     }
 }
@@ -304,7 +316,10 @@ private const val CUSTOM_UPSCALE = "custom"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UpscaleOptions(studio: StudioViewModel, draft: Draft, retry: UpscaleActivity?, onModel: () -> Unit) {
+internal fun UpscaleOptions(
+    studio: StudioViewModel, draft: Draft, retry: UpscaleActivity? = null,
+    visible: Boolean = true, onModel: () -> Unit,
+) {
     val input by key(draft) {
         produceState<UpscaleSize?>(null) {
             value = imageOrNull {
@@ -335,7 +350,7 @@ private fun UpscaleOptions(studio: StudioViewModel, draft: Draft, retry: Upscale
     var lock by rememberSaveable(draft.id, retry?.startedAt, source) {
         mutableStateOf(previous == null || source.scaled(defaultSize.width.toDouble() / source.width).height == defaultSize.height)
     }
-    if (studio.busy) return
+    if (studio.busy || !visible) return
 
     fun updateWidth(text: String) {
         width = text
@@ -448,86 +463,123 @@ private fun DonorOverlay(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ViewScale(pixelMode: Boolean, select: (Boolean) -> Unit) {
+internal fun ViewScale(scale: PhotoScale, select: (PhotoScale) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        AtelierAction(ActionIcon.Fit, R.string.offline_fit, selected = !pixelMode) {
-            select(false)
+        AtelierAction(ActionIcon.Fit, R.string.offline_fit, selected = scale == PhotoScale.FIT) {
+            select(PhotoScale.FIT)
         }
-        AtelierAction(ActionIcon.Pixels, R.string.offline_actual_pixels, selected = pixelMode) {
-            select(true)
+        AtelierAction(ActionIcon.Pixels, R.string.offline_actual_pixels, selected = scale == PhotoScale.ACTUAL) {
+            select(PhotoScale.ACTUAL)
+        }
+        AtelierAction(ActionIcon.PixelsDouble, R.string.offline_double_pixels, selected = scale == PhotoScale.DOUBLE) {
+            select(PhotoScale.DOUBLE)
         }
     }
 }
 
 @Composable
 private fun PixelImage(
-    bitmap: Bitmap, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier,
+    bitmap: Bitmap, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier, zoom: Int,
 ) {
     val image = remember(bitmap) { bitmap.asImageBitmap() }
-    Canvas(modifier.pixelPan(bitmap.width, bitmap.height, anchor, move)
+    Canvas(modifier.pixelPan(bitmap.width, bitmap.height, anchor, move, zoom)
         .semantics { contentDescription = label }) {
-        val x = pixelAxis(bitmap.width, size.width.toInt(), anchor.x)
-        val y = pixelAxis(bitmap.height, size.height.toInt(), anchor.y)
+        val x = pixelAxis(bitmap.width, size.width.toInt(), anchor.x, zoom)
+        val y = pixelAxis(bitmap.height, size.height.toInt(), anchor.y, zoom)
         if (x.length > 0 && y.length > 0) {
             val crop = IntSize(x.length, y.length)
             drawImage(image, IntOffset(x.source, y.source), crop, IntOffset(x.destination, y.destination),
-                crop, filterQuality = FilterQuality.None)
+                IntSize(x.length * zoom, y.length * zoom), filterQuality = FilterQuality.None)
         }
     }
 }
 
 @Composable
 internal fun RegionViewport(
-    image: RegionImage, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier,
+    image: RegionImage, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier, zoom: Int,
     pan: Boolean = true,
+    preview: Bitmap? = null,
     overlay: (@Composable (PixelAxis, PixelAxis) -> Unit)? = null,
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
-    val x = pixelAxis(image.width, size.width, anchor.x)
-    val y = pixelAxis(image.height, size.height, anchor.y)
-    key(image, size) {
+    val x = pixelAxis(image.width, size.width, anchor.x, zoom)
+    val y = pixelAxis(image.height, size.height, anchor.y, zoom)
+    key(image, size, zoom) {
+        var region by remember { mutableStateOf<PixelRegion?>(null) }
         var failed by remember { mutableStateOf(false) }
-        val region by key(x, y) {
-            produceState<PixelRegion?>(null) {
-                failed = false
-                if (x.length > 0 && y.length > 0) {
-                    value = imageOrNull { withContext(Dispatchers.IO) { image.read(x, y) } }
-                    failed = value == null
-                }
+        val window = rememberUpdatedState(x to y)
+        LaunchedEffect(Unit) {
+            snapshotFlow { window.value }.conflate().collect { (visibleX, visibleY) ->
+                if (visibleX.length <= 0 || visibleY.length <= 0) return@collect
+                val nearX = visibleX.padded(image.width, visibleX.length / 8)
+                val nearY = visibleY.padded(image.height, visibleY.length / 8)
+                if (region?.covers(nearX, nearY) == true) return@collect
+
+                val bufferX = visibleX.padded(image.width, visibleX.length / 4)
+                val bufferY = visibleY.padded(image.height, visibleY.length / 4)
+                val next = imageOrNull { withContext(Dispatchers.IO) { image.read(bufferX, bufferY) } }
+                failed = next == null
+                if (next != null) region = next
             }
         }
-        val gestures = if (pan) Modifier.pixelPan(image.width, image.height, anchor, move) else Modifier
+        val gestures = if (pan) Modifier.pixelPan(image.width, image.height, anchor, move, zoom) else Modifier
+        val tile = region
+        val fallback = remember(preview) { preview?.asImageBitmap() }
+        val bitmap = remember(tile) { tile?.bitmap?.asImageBitmap() }
         Box(modifier.onSizeChanged { size = it }.then(gestures)
             .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
-            val tile = region
-            when {
-                failed -> Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
-                tile == null -> CircularProgressIndicator()
-                else -> {
-                    val bitmap = remember(tile) { tile.bitmap.asImageBitmap() }
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawImage(bitmap, dstOffset = IntOffset(tile.x, tile.y), filterQuality = FilterQuality.None)
+            if (bitmap != null || fallback != null) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val left = x.destination.toFloat()
+                    val top = y.destination.toFloat()
+                    clipRect(left, top, left + x.length * zoom, top + y.length * zoom) {
+                        if (fallback != null && tile?.covers(x, y) != true) {
+                            translate(left - x.source * zoom, top - y.source * zoom) {
+                                scale(image.width.toFloat() * zoom / fallback.width,
+                                    image.height.toFloat() * zoom / fallback.height, pivot = Offset.Zero) {
+                                    drawImage(fallback)
+                                }
+                            }
+                        }
+                        if (bitmap != null && tile != null) {
+                            drawImage(bitmap, srcSize = IntSize(bitmap.width, bitmap.height),
+                                dstOffset = IntOffset(x.destination + (tile.x - x.source) * zoom,
+                                    y.destination + (tile.y - y.source) * zoom),
+                                dstSize = IntSize(bitmap.width * zoom, bitmap.height * zoom),
+                                filterQuality = FilterQuality.None)
+                        }
                     }
-                    overlay?.invoke(x, y)
                 }
+                if (x.length > 0 && y.length > 0) overlay?.invoke(x, y)
+            }
+            if (failed && tile?.covers(x, y) != true) {
+                Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
+            } else if (bitmap == null && fallback == null) {
+                CircularProgressIndicator()
             }
         }
     }
 }
 
+private fun PixelRegion.covers(x: PixelAxis, y: PixelAxis): Boolean =
+    this.x <= x.source && this.y <= y.source &&
+        this.x + bitmap.width >= x.source + x.length && this.y + bitmap.height >= y.source + y.length
+
 @Composable
-private fun Modifier.pixelPan(width: Int, height: Int, anchor: Offset, move: (Offset) -> Unit): Modifier {
+private fun Modifier.pixelPan(
+    width: Int, height: Int, anchor: Offset, move: (Offset) -> Unit, zoom: Int,
+): Modifier {
     val currentAnchor by rememberUpdatedState(anchor)
     val currentMove by rememberUpdatedState(move)
-    return pointerInput(width, height) {
+    return pointerInput(width, height, zoom) {
         var position = Offset.Zero
         detectDragGestures(
             onDragStart = { position = currentAnchor },
         ) { change, amount ->
             change.consume()
             position = Offset(
-                panAxis(width, size.width, position.x, amount.x),
-                panAxis(height, size.height, position.y, amount.y),
+                panAxis(width, size.width / zoom, position.x, amount.x / zoom),
+                panAxis(height, size.height / zoom, position.y, amount.y / zoom),
             )
             currentMove(position)
         }
