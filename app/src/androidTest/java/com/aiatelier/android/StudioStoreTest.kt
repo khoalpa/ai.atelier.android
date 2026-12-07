@@ -18,6 +18,42 @@ class StudioStoreTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val store = StudioStore(context)
 
+    @Test fun skinEdgeEditSurvivesReopeningAndMatchesFullResolutionPreview() {
+        fixture(Bitmap.CompressFormat.PNG) { file ->
+            Bitmap.createBitmap(40, 20, Bitmap.Config.ARGB_8888).inspect { source ->
+                for (y in 0 until source.height) {
+                    for (x in 0 until source.width) {
+                        source.setPixel(x, y, if (x < 20) Color.rgb(120, 95, 75) else Color.rgb(152, 127, 107))
+                    }
+                }
+                file.outputStream().use { source.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            }
+            val draft = store.importPhoto(uri(file))
+            val folder = File(context.filesDir, "drafts/${draft.id}")
+            try {
+                val stroke = MaskStroke(7f, false, listOf(MaskPoint(20f, 9f), MaskPoint(20f, 12f)))
+                val edit = SkinEdgeEdit(1f, listOf(stroke))
+                store.save(draft.copy(history = draft.history.push(Edits(skinEdges = listOf(edit)))))
+                val saved = store.drafts().single { it.id == draft.id }
+                assertEquals(listOf(edit), saved.history.current.skinEdges)
+                assertTrue(saved.history.undo().current.skinEdges.isEmpty())
+                val png = store.share(saved, ExportFormat.PNG)
+                decode(png).inspect { output ->
+                    assertEquals(Color.rgb(120, 95, 75), output.getPixel(19, 2))
+                    assertEquals(Color.rgb(112, 87, 67), output.getPixel(19, 10))
+                    assertEquals(Color.rgb(160, 135, 115), output.getPixel(20, 10))
+                    val preview = store.regionImage(saved, saved.history.current)
+                    preview.read(PixelAxis(19, 0, 2), PixelAxis(10, 0, 1)).bitmap.inspect { region ->
+                        assertEquals(output.getPixel(19, 10), region.getPixel(0, 0))
+                        assertEquals(output.getPixel(20, 10), region.getPixel(1, 0))
+                    }
+                }
+            } finally {
+                folder.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun studioLaunches() {
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
@@ -36,9 +72,12 @@ class StudioStoreTest {
             val draft = store.importPhoto(uri(file))
             val folder = File(context.filesDir, "drafts/${draft.id}")
             try {
-                store.save(draft.copy(history = draft.history.push(Edits(brightness = 0.15f))))
+                val mask = listOf(MaskStroke(4f, false, listOf(MaskPoint(8f, 12f))),
+                    MaskStroke(2f, true, listOf(MaskPoint(9f, 12f))))
+                store.save(draft.copy(history = draft.history.push(Edits(brightness = 0.15f, mask = mask))))
                 val reopened = StudioStore(context).drafts().single { it.id == draft.id }
                 assertEquals(0.15f, reopened.history.current.brightness, 0f)
+                assertEquals(mask, reopened.history.current.mask)
                 val exported = store.share(reopened, ExportFormat.JPEG)
                 decode(exported).inspect { bitmap ->
                     assertEquals(20, bitmap.width)
@@ -50,6 +89,31 @@ class StudioStoreTest {
                 })
             } finally {
                 folder.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun pixelRegionMatchesEditedPngAfterCropRotationAndFlip() {
+        fixture(Bitmap.CompressFormat.PNG) { file ->
+            val edits = Edits(rotation = 90, flip = true, left = 0.2f, bottom = 0.1f)
+            val region = RegionImage(file, edits)
+            val original = BitmapFactory.decodeFile(file.path)
+            val expected = renderEdits(original, edits)
+            try {
+                assertEquals(expected.width, region.width)
+                assertEquals(expected.height, region.height)
+                val x = pixelAxis(region.width, 7, 0.65f)
+                val y = pixelAxis(region.height, 9, 0.35f)
+                region.read(x, y).bitmap.inspect { actual ->
+                    val expectedPixels = IntArray(x.length * y.length)
+                    val actualPixels = IntArray(expectedPixels.size)
+                    expected.getPixels(expectedPixels, 0, x.length, x.source, y.source, x.length, y.length)
+                    actual.getPixels(actualPixels, 0, x.length, 0, 0, x.length, y.length)
+                    assertArrayEquals(expectedPixels, actualPixels)
+                }
+            } finally {
+                expected.recycle()
+                original.recycle()
             }
         }
     }
@@ -71,6 +135,37 @@ class StudioStoreTest {
                 }
             } finally {
                 File(context.filesDir, "drafts/${draft.id}").deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun resultReviewUsesTheOriginalEditSnapshotAndExportsTheExactPng() {
+        fixture(Bitmap.CompressFormat.PNG) { file ->
+            val original = store.importPhoto(uri(file))
+            val origin = ResultOrigin(original.id, Edits(rotation = 90), quick = false)
+            val result = store.importAi(file, origin)
+            try {
+                store.save(original.copy(history = original.history.push(Edits(left = 0.5f))))
+                val reopened = StudioStore(context)
+                val drafts = reopened.drafts().associateBy { it.id }
+                val savedResult = drafts.getValue(result.id)
+                assertEquals(origin, savedResult.origin)
+                val review = reopened.savedReview(savedResult, drafts.getValue(original.id))
+                try {
+                    assertEquals(20, review.inputWidth)
+                    assertEquals(40, review.inputHeight)
+                    assertEquals(ExportSize(40, 20, false),
+                        reopened.exportSize(savedResult, ExportFormat.PNG, review.file))
+                    val exported = reopened.share(savedResult, ExportFormat.PNG, result = review.file)
+                    context.contentResolver.openInputStream(exported)!!.use {
+                        assertArrayEquals(file.readBytes(), it.readBytes())
+                    }
+                } finally {
+                    review.original?.recycle()
+                    review.enhanced.recycle()
+                }
+            } finally {
+                listOf(original, result).forEach { File(context.filesDir, "drafts/${it.id}").deleteRecursively() }
             }
         }
     }
@@ -102,3 +197,4 @@ class StudioStoreTest {
         }
     }
 }
+

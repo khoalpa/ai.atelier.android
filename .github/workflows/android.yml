@@ -24,6 +24,18 @@ jobs:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
       - name: Build, test and lint
         run: bash ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+      - name: Check APKs contain no model weights
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          for apk in Path("app/build/outputs/apk").rglob("*.apk"):
+              with ZipFile(apk) as archive:
+                  weights = [name for name in archive.namelist()
+                             if name.lower().endswith((".onnx", ".ort", ".tflite", ".safetensors", ".gguf"))]
+              if weights:
+                  raise SystemExit(f"{apk} packages weights: {weights}")
+          PY
       - name: Verify release signing with a disposable CI key
         run: bash scripts/check-beta-signing.sh
       - uses: actions/upload-artifact@v6
@@ -56,4 +68,10 @@ jobs:
           api-level: ${{ matrix.api }}
           arch: x86_64
           disable-animations: true
-          script: bash ./gradlew --no-daemon :app:connectedDebugAndroidTest
+          script: |
+            curl --fail --location --retry 3 --output /tmp/atelier-espcn-test.onnx https://huggingface.co/onnxmodelzoo/super-resolution-10/resolve/395472c/super-resolution-10.onnx
+            echo '85f36ff88cc504a24af5e0602148bc56a8aa09a58eca8c0da2756f3e8186035e  /tmp/atelier-espcn-test.onnx' | sha256sum --check
+            adb push /tmp/atelier-espcn-test.onnx /data/local/tmp/atelier-espcn-test.onnx
+            adb shell svc wifi disable
+            adb shell svc data disable
+            bash ./gradlew --no-daemon :app:connectedDebugAndroidTest

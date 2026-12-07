@@ -12,6 +12,8 @@ internal data class Edits(
     val brightness: Float = 0f,
     val contrast: Float = 0f,
     val saturation: Float = 0f,
+    val mask: List<MaskStroke> = emptyList(),
+    val skinEdges: List<SkinEdgeEdit> = emptyList(),
 ) {
     fun rotate() = copy(
         rotation = (rotation + if (flip) 270 else 90) % 360,

@@ -1,0 +1,9 @@
+<resources>
+    <color name="atelier_launcher_background">#512B72</color>
+    <color name="atelier_logo_dark_background">#10161F</color>
+    <color name="atelier_logo_dark_frame">#FFD58B</color>
+    <color name="atelier_logo_dark_spark">#F3BD65</color>
+    <color name="atelier_logo_light_background">#F8EAD3</color>
+    <color name="atelier_logo_light_frame">#69400A</color>
+    <color name="atelier_logo_light_spark">#875411</color>
+</resources>

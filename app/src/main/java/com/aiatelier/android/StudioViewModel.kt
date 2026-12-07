@@ -1,6 +1,7 @@
 package com.aiatelier.android
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,9 +16,95 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal enum class ActivityStatus { RUNNING, COMPLETE, FAILED, CANCELLED }
+internal data class UpscaleActivity(
+    val startedAt: Long, val draftId: String, val name: String?, val quick: Boolean,
+    val status: ActivityStatus = ActivityStatus.RUNNING, val resultId: String? = null,
+    val error: Int? = null, val edits: Edits? = null, val hasCachedResult: Boolean = false,
+    val removal: Boolean = false,
+    val removalMethod: RemovalMethod? = null,
+    val donor: DonorArea? = null,
+    val highQuality: Boolean = false,
+    val lamaContext: LamaContext = LamaContext.STANDARD,
+    val elapsedMs: Long? = null,
+    val texture: Boolean = false,
+    val textureMs: Long? = null,
+    val useEsrgan: Boolean = false,
+    val connectPattern: Boolean = false,
+    val upscaleOutput: UpscaleSize? = null,
+) {
+    val legacyRemoval get() = removal && !highQuality
+}
+
+internal data class ModelStatus(val ready: Boolean, val partial: Boolean, val error: Int? = null)
+
 internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
     private val store = StudioStore(app)
+    private val models = LocalModel.entries.associateWith { ModelStore(app, it) }
+    private var modelJob: Job? = null
+    private var modelStatuses by mutableStateOf(models.mapValues { (_, store) ->
+        ModelStatus(store.installedFile() != null, store.hasPartialDownload())
+    })
+    var activeModel by mutableStateOf<LocalModel?>(null)
+        private set
+    var modelOperation by mutableStateOf<ModelOperation?>(null)
+        private set
+    fun modelStatus(model: LocalModel) = modelStatuses.getValue(model)
+
+    fun downloadModel(model: LocalModel) = modelWork(model, ModelStage.DOWNLOADING) { store, progress -> store.download(progress) }
+    fun importModel(model: LocalModel, uri: Uri) = modelWork(model, ModelStage.IMPORTING) { store, progress ->
+        store.import(uri, progress)
+    }
+    fun exportModel(model: LocalModel, uri: Uri) = modelWork(model, ModelStage.EXPORTING) { store, _ -> store.export(uri) }
+    fun removeModel(model: LocalModel) = modelWork(model, ModelStage.REMOVING) { store, _ -> store.remove() }
+    fun cancelModel() { modelJob?.cancel() }
+
+    private fun modelWork(model: LocalModel, stage: ModelStage, run: suspend (ModelStore, (ModelOperation) -> Unit) -> Unit) {
+        if (busy || modelOperation != null) return
+        val modelStore = models.getValue(model)
+        activeModel = model
+        modelOperation = ModelOperation(stage)
+        modelJob = viewModelScope.launch {
+            var errorMessage: Int? = null
+            try {
+                withContext(Dispatchers.IO) {
+                    run(modelStore) { operation -> Snapshot.withMutableSnapshot { modelOperation = operation } }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: InvalidModel) {
+                errorMessage = R.string.model_invalid
+            } catch (_: OutOfMemoryError) {
+                errorMessage = R.string.image_limit
+            } catch (_: Exception) {
+                errorMessage = R.string.model_io_error
+            } finally {
+                modelStatuses = modelStatuses + (model to ModelStatus(
+                    modelStore.installedFile() != null, modelStore.hasPartialDownload(), errorMessage))
+                modelOperation = null
+                activeModel = null
+            }
+        }
+    }
+    private val atelierPreferences = AtelierPreferences(app)
+    var settings by mutableStateOf(atelierPreferences.read())
+        private set
+
+    fun updateSettings(value: AtelierSettings) {
+        atelierPreferences.save(value)
+        settings = value
+    }
     private var offlineJob: Job? = null
+    private val preferences = app.getSharedPreferences("upscale-activity", 0)
+    val lastUpscaleChoice: String
+        get() = preferences.getString("upscale_choice", DEFAULT_UPSCALE) ?: DEFAULT_UPSCALE
+
+    fun rememberUpscaleChoice(choice: String) {
+        preferences.edit().putString("upscale_choice", choice).apply()
+    }
+    var activities by mutableStateOf(emptyList<UpscaleActivity>())
+        private set
+    private var pendingActivity: Long? = null
     var offlineResult by mutableStateOf<OfflineResult?>(null)
         private set
     var offlineProgress by mutableStateOf<Pair<Int, Int>?>(null)
@@ -31,8 +118,70 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf<Int?>(null)
         private set
 
+    private val taskErrors = listOf(R.string.offline_storage_limit, R.string.offline_size_limit,
+        R.string.image_limit, R.string.operation_failed, R.string.removal_empty, R.string.removal_area_limit,
+        R.string.removal_donor_invalid) + PatternIssue.entries.map { it.label }
+
     init {
-        work { drafts = withContext(Dispatchers.IO) { store.drafts() } }
+        work {
+            val (storedDrafts, storedActivities) = withContext(Dispatchers.IO) {
+                store.drafts() to loadActivities()
+            }
+            drafts = storedDrafts
+            activities = storedActivities
+        }
+    }
+
+    private fun loadActivities(): List<UpscaleActivity> = runCatching {
+        val rows = org.json.JSONArray(preferences.getString("entries", "[]"))
+        List(rows.length()) { index ->
+            val row = rows.getJSONObject(index)
+            val status = ActivityStatus.valueOf(row.getString("status"))
+            val id = row.getLong("time")
+            val hasCache = status == ActivityStatus.COMPLETE && row.optString("result").isBlank() &&
+                store.offlineFile(id).isFile
+            if (status == ActivityStatus.RUNNING) store.offlineFile(id).delete()
+            UpscaleActivity(id, row.getString("draft"), row.optString("name").ifBlank { null },
+                row.getBoolean("quick"), if (status == ActivityStatus.RUNNING) ActivityStatus.CANCELLED else status,
+                row.optString("result").ifBlank { null },
+                taskErrors.firstOrNull { getApplication<Application>().resources.getResourceEntryName(it) == row.optString("error") },
+                row.optJSONArray("edits")?.let(store::readEdits), hasCache, row.optBoolean("removal"),
+                RemovalMethod.fromStored(row.optString("removalMethod")), DonorArea.fromJson(row.optJSONArray("donor")),
+                row.optBoolean("highQuality"),
+                LamaContext.entries.firstOrNull { it.name == row.optString("lamaContext") } ?: LamaContext.STANDARD,
+                row.optLong("elapsedMs", -1).takeIf { it >= 0 }, row.optBoolean("texture"),
+                row.optLong("textureMs", -1).takeIf { it >= 0 }, row.optBoolean("useEsrgan"),
+                row.optBoolean("connectPattern"),
+                row.optInt("outputWidth").takeIf { it > 0 }?.let { width ->
+                    row.optInt("outputHeight").takeIf { it > 0 }?.let { UpscaleSize(width, it) }
+                })
+        }
+    }.getOrDefault(emptyList())
+
+    private fun record(activity: UpscaleActivity) {
+        val updated = listOf(activity) + activities.filterNot { it.startedAt == activity.startedAt }
+        activities = updated.take(30)
+        val expired = updated.drop(30).filter { it.hasCachedResult }
+        if (expired.isNotEmpty()) viewModelScope.launch(Dispatchers.IO) {
+            expired.forEach { store.offlineFile(it.startedAt).delete() }
+        }
+        val rows = org.json.JSONArray()
+        activities.forEach {
+            rows.put(org.json.JSONObject().put("time", it.startedAt).put("draft", it.draftId)
+                .put("name", it.name).put("quick", it.quick).put("status", it.status.name).put("removal", it.removal)
+                .put("removalMethod", it.removalMethod?.name)
+                .put("donor", it.donor?.toJson())
+                .put("highQuality", it.highQuality)
+                .put("lamaContext", it.lamaContext.name)
+                .put("elapsedMs", it.elapsedMs)
+                .put("texture", it.texture).put("textureMs", it.textureMs)
+                .put("useEsrgan", it.useEsrgan)
+                .put("connectPattern", it.connectPattern)
+                .put("outputWidth", it.upscaleOutput?.width).put("outputHeight", it.upscaleOutput?.height)
+                .put("result", it.resultId).put("edits", it.edits?.let(store::writeEdits))
+                .put("error", it.error?.let { resource -> getApplication<Application>().resources.getResourceEntryName(resource) }))
+        }
+        preferences.edit().putString("entries", rows.toString()).apply()
     }
 
     fun open(draft: Draft) { selected = draft }
@@ -45,31 +194,107 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         open(draft)
     }
 
-    fun enhanceOffline(draft: Draft) {
-        if (busy) return
+    suspend fun upscalePlan(input: UpscaleSize, output: UpscaleSize) = withContext(Dispatchers.IO) {
+        store.upscalePlan(input, output)
+    }
+
+    suspend fun patternSampleStatus(draft: Draft, donor: DonorArea, context: LamaContext): Int =
+        withContext(Dispatchers.IO) {
+            val job = coroutineContext
+            try {
+                store.checkPatternSample(draft, donor, context) { job.ensureActive() }
+                R.string.removal_pattern_ready
+            } catch (error: InvalidPattern) {
+                error.issue.label
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: EmptySelection) {
+                R.string.removal_empty
+            } catch (_: RemovalAreaLimit) {
+                R.string.removal_area_limit
+            } catch (_: OutOfMemoryError) {
+                R.string.image_limit
+            } catch (_: Exception) {
+                R.string.preview_unavailable
+            }
+        }
+
+    fun enhanceOffline(
+        draft: Draft, removal: Boolean = false, donor: DonorArea? = null,
+        lamaContext: LamaContext = LamaContext.STANDARD,
+        texture: Boolean = false,
+        useEsrgan: Boolean = false,
+        connectPattern: Boolean = false,
+        upscale: UpscalePlan? = null,
+    ) {
+        val required = if (removal) LocalModel.LAMA else {
+            val plan = requireNotNull(upscale)
+            plan.error?.let { message = it; return }
+            plan.output.modelFor(plan.input)
+        }
+        if (busy || modelOperation != null) return
+        val model = models.getValue(required).installedFile()
+        if (model == null) {
+            modelStatuses = modelStatuses + (required to modelStatus(required).copy(ready = false))
+            message = if (required == LocalModel.LAMA) R.string.model_lama_required else R.string.model_required
+            return
+        }
+        val usePattern = removal && connectPattern
+        val needsEsrgan = removal && texture && useEsrgan && !usePattern
+        val esrgan = if (needsEsrgan) models.getValue(LocalModel.ESRGAN).installedFile() else null
+        if (needsEsrgan && esrgan == null) {
+            modelStatuses = modelStatuses + (LocalModel.ESRGAN to modelStatus(LocalModel.ESRGAN).copy(ready = false))
+            message = R.string.model_esrgan_required
+            return
+        }
         discardOffline()
+        val time = maxOf(System.currentTimeMillis(), (activities.maxOfOrNull { it.startedAt } ?: 0) + 1)
+        val activity = UpscaleActivity(time, draft.id, draft.name, quick = false, edits = draft.history.current,
+            removal = removal, donor = donor, highQuality = removal, lamaContext = lamaContext, texture = texture,
+            useEsrgan = needsEsrgan, connectPattern = usePattern, upscaleOutput = upscale?.output)
+        record(activity)
         busy = true
         offlineJob = viewModelScope.launch {
             var file: java.io.File? = null
+            var finished = activity.copy(status = ActivityStatus.FAILED)
             try {
                 val candidate = withContext(Dispatchers.Default) {
                     val context = coroutineContext
-                    val output = store.offlineFile()
+                    val output = store.offlineFile(activity.startedAt)
                     file = output
-                    store.enhanceOffline(draft, output) { done, total ->
+                    val progress: (Int, Int) -> Unit = { done, total ->
                         context.ensureActive()
-                        Snapshot.withMutableSnapshot { offlineProgress = done to total }
+                        if (total > 0) Snapshot.withMutableSnapshot { offlineProgress = done to total }
                     }
+                    if (removal) store.removeOffline(draft, output, donor.takeIf { texture || usePattern },
+                        model, lamaContext, texture, esrgan, usePattern, progress)
+                    else store.enhanceOffline(draft, output, model, requireNotNull(upscale), progress)
                 }
                 offlineResult = candidate
+                pendingActivity = activity.startedAt
+                finished = activity.copy(status = ActivityStatus.COMPLETE, hasCachedResult = true,
+                    removalMethod = candidate.origin?.removalMethod, elapsedMs = candidate.origin?.elapsedMs,
+                    textureMs = candidate.origin?.textureMs)
             } catch (error: CancellationException) {
+                finished = activity.copy(status = ActivityStatus.CANCELLED)
                 throw error
+            } catch (_: OfflineStorageLimit) {
+                message = R.string.offline_storage_limit
+            } catch (_: EmptySelection) {
+                message = R.string.removal_empty
+            } catch (_: RemovalAreaLimit) {
+                message = R.string.removal_area_limit
+            } catch (error: InvalidPattern) {
+                message = error.issue.label
+            } catch (_: ImageLimit) {
+                message = R.string.offline_size_limit
             } catch (_: OutOfMemoryError) {
                 message = R.string.image_limit
             } catch (_: Exception) {
                 message = R.string.operation_failed
             } finally {
                 if (offlineResult == null) file?.delete()
+                record(if (finished.status == ActivityStatus.FAILED) finished.copy(error = message) else finished)
                 offlineProgress = null
                 busy = false
             }
@@ -80,17 +305,60 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun discardOffline() {
         cancelOffline()
-        offlineResult?.file?.delete()
         offlineResult = null
+        pendingActivity = null
     }
 
     fun applyOffline(onApplied: () -> Unit) = work {
         val current = offlineResult ?: return@work
-        val draft = withContext(Dispatchers.IO) { store.importAi(current.file) }
-        drafts = listOf(draft) + drafts
+        val saved = current.savedDraft
+        val draft = saved ?: withContext(Dispatchers.IO) { store.importAi(current.file, current.origin) }
+        if (saved == null) {
+            drafts = listOf(draft) + drafts
+            activities.firstOrNull { it.startedAt == pendingActivity }?.let {
+                record(it.copy(resultId = draft.id, hasCachedResult = false))
+            }
+            withContext(Dispatchers.IO) { current.file.delete() }
+            discardOffline()
+        }
         open(draft)
-        discardOffline()
         onApplied()
+    }
+
+    fun reviewCached(item: UpscaleActivity, onReady: () -> Unit) = work {
+        if (pendingActivity != item.startedAt || offlineResult == null) {
+            val original = drafts.firstOrNull { it.id == item.draftId }
+            val method = if (item.removal) item.removalMethod ?: RemovalMethod.UNRECORDED else null
+            val origin = item.edits?.let { ResultOrigin(item.draftId, it, item.quick, method, item.elapsedMs, item.textureMs) }
+            val file = withContext(Dispatchers.IO) { store.offlineFile(item.startedAt) }
+            if (!file.isFile) {
+                record(item.copy(hasCachedResult = false))
+                message = R.string.result_unavailable
+                return@work
+            }
+            offlineResult = withContext(Dispatchers.IO) { store.reviewFile(file, origin, original) }
+            pendingActivity = item.startedAt
+        }
+        onReady()
+    }
+
+    fun reviewSaved(draft: Draft) = work {
+        val original = drafts.firstOrNull { it.id == draft.origin?.draftId }
+        val result = withContext(Dispatchers.IO) { store.savedReview(draft, original) }
+        // Keep a pending result available from Activity while reviewing a saved image.
+        savedReview = result
+    }
+
+    var savedReview by mutableStateOf<OfflineResult?>(null)
+        private set
+
+    fun closeSavedReview() { savedReview = null }
+
+    fun editSavedReview(onOpened: () -> Unit) {
+        val draft = savedReview?.savedDraft ?: return
+        closeSavedReview()
+        open(draft)
+        onOpened()
     }
 
     override fun onCleared() {
@@ -102,32 +370,60 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val current = selected ?: return
         if (current.history == history) return
         work {
-            val changed = current.copy(history = history)
+            val changed = current.copy(history = history, updatedAt = System.currentTimeMillis())
             withContext(Dispatchers.IO) { store.save(changed) }
             drafts = listOf(changed) + drafts.filterNot { it.id == changed.id }
             if (selected?.id == changed.id) selected = changed
         }
     }
 
-    suspend fun thumbnail(draft: Draft) = withContext(Dispatchers.IO) { store.thumbnail(draft) }
-    suspend fun preview(draft: Draft) = withContext(Dispatchers.IO) { store.preview(draft).bitmap }
-    suspend fun reduced(draft: Draft) = withContext(Dispatchers.IO) { store.requiresReducedExport(draft) }
+    fun rename(draft: Draft, name: String) = work {
+        val changed = draft.copy(name = name.trim(), updatedAt = System.currentTimeMillis())
+        withContext(Dispatchers.IO) { store.save(changed) }
+        drafts = listOf(changed) + drafts.filterNot { it.id == draft.id }
+        if (selected?.id == draft.id) selected = changed
+    }
 
-    fun gallery(draft: Draft, format: ExportFormat) = work {
-        withContext(Dispatchers.IO) { store.saveToGallery(draft, format) }
+    suspend fun editedThumbnail(draft: Draft) = withContext(Dispatchers.IO) {
+        val source = store.thumbnail(draft)
+        var rendered: android.graphics.Bitmap? = null
+        try {
+            store.renderDraftEdits(draft, source, draft.history.current).also { rendered = it }
+        } finally {
+            if (source !== rendered) source.recycle()
+        }
+    }
+
+    suspend fun thumbnail(draft: Draft) = withContext(Dispatchers.IO) { store.thumbnail(draft) }
+    suspend fun regionImage(draft: Draft, edits: Edits) = withContext(Dispatchers.IO) { store.regionImage(draft, edits) }
+
+    fun renderDraftPreview(draft: Draft, bitmap: Bitmap) = store.renderDraftEdits(draft, bitmap, draft.history.current)
+
+    suspend fun preview(draft: Draft) = withContext(Dispatchers.IO) { store.preview(draft).bitmap }
+    suspend fun exportSize(draft: Draft, format: ExportFormat, result: OfflineResult?) =
+        withContext(Dispatchers.IO) { store.exportSize(draft, format, result?.file) }
+
+    fun gallery(draft: Draft, format: ExportFormat, quality: Int, result: OfflineResult? = null) = work {
+        withContext(Dispatchers.IO) { store.saveToGallery(draft, format, quality, result?.file) }
         message = R.string.saved
     }
 
-    fun document(id: String, format: ExportFormat, uri: Uri) = work {
+    fun document(id: String, format: ExportFormat, uri: Uri, quality: Int, resultPath: String? = null) = work {
         withContext(Dispatchers.IO) {
-            val draft = store.drafts().firstOrNull { it.id == id } ?: error("Missing draft")
-            store.saveToDocument(draft, format, uri)
+            val result = if (resultPath == null) null else {
+                listOfNotNull(offlineResult, savedReview).firstOrNull { it.file.path == resultPath }
+                    ?: error("Missing result")
+            }
+            val draft = if (result != null) Draft(id) else {
+                store.drafts().firstOrNull { it.id == id } ?: error("Missing draft")
+            }
+            store.saveToDocument(draft, format, uri, quality, result?.file)
         }
         message = R.string.saved
     }
 
-    fun share(draft: Draft, format: ExportFormat, openChooser: (Uri) -> Unit) = work {
-        val uri = withContext(Dispatchers.IO) { store.share(draft, format) }
+    fun share(draft: Draft, format: ExportFormat, quality: Int, result: OfflineResult? = null, openChooser: (Uri) -> Unit) = work {
+        val uri = withContext(Dispatchers.IO) { store.share(draft, format, quality, result?.file) }
         openChooser(uri)
     }
 
@@ -151,3 +447,6 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+
+

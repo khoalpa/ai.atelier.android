@@ -23,8 +23,6 @@ jobs:
     permissions:
       contents: write
       actions: read
-    env:
-      BETA_TAG: v0.1.0-beta.2
     steps:
       - uses: actions/checkout@v6
       - name: Confirm the exact commit passed Android CI
@@ -44,6 +42,7 @@ jobs:
           packages: "platform-tools platforms;android-36 build-tools;36.0.0"
       - run: bash ./gradlew --no-daemon :app:assembleRelease
       - name: Sign and verify the beta APK
+        id: beta
         env:
           ATELIER_KEYSTORE_BASE64: ${{ secrets.ATELIER_KEYSTORE_BASE64 }}
           ATELIER_KEY_ALIAS: ${{ secrets.ATELIER_KEY_ALIAS }}
@@ -57,16 +56,33 @@ jobs:
           export ATELIER_KEYSTORE="$RUNNER_TEMP/atelier-release.p12"
           trap 'rm -f "$ATELIER_KEYSTORE"' EXIT
           printf '%s' "$ATELIER_KEYSTORE_BASE64" | base64 --decode > "$ATELIER_KEYSTORE"
+          unsigned="app/build/outputs/apk/release/app-release-unsigned.apk"
+          aapt="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          badging="$("$aapt" dump badging "$unsigned")"
+          package="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badging")"
+          version_code="$(sed -n "s/^package: .* versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")"
+          version_name="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
+          test "$package" = com.aiatelier.android
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta(\.[0-9]+)?$ ]]
+          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+          BETA_TAG="v$version_name"
           mkdir -p dist
           apk="dist/ai-atelier-$BETA_TAG.apk"
-          bash scripts/sign-beta.sh app/build/outputs/apk/release/app-release-unsigned.apk "$apk"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" |
-            grep -F "package: name='com.aiatelier.android' versionCode='3' versionName='${BETA_TAG#v}'"
+          bash scripts/sign-beta.sh "$unsigned" "$apk"
+          signed_badging="$("$aapt" dump badging "$apk")"
+          test "${signed_badging%%$'\n'*}" = "${badging%%$'\n'*}"
+          printf 'tag=%s\n' "$BETA_TAG" >> "$GITHUB_OUTPUT"
           (cd dist && sha256sum --check "ai-atelier-$BETA_TAG.apk.sha256")
+          jq -n --arg versionName "$version_name" --argjson versionCode "$version_code" \
+            --arg apk "$(basename "$apk")" --argjson size "$(wc -c < "$apk" | tr -d '[:space:]')" \
+            --arg sha256 "$(cut -d ' ' -f1 "$apk.sha256")" \
+            '{versionName: $versionName, versionCode: $versionCode, apk: $apk, size: $size, sha256: $sha256}' \
+            > dist/update.json
       - name: Create GitHub prerelease draft
         env:
+          BETA_TAG: ${{ steps.beta.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$BETA_TAG" "dist/ai-atelier-$BETA_TAG.apk" "dist/ai-atelier-$BETA_TAG.apk.sha256" \
+          gh release create "$BETA_TAG" "dist/ai-atelier-$BETA_TAG.apk" "dist/ai-atelier-$BETA_TAG.apk.sha256" "dist/update.json" \
             --target "$GITHUB_SHA" --title "AI Atelier ${BETA_TAG#v}" \
             --draft --prerelease --latest=false --notes-file docs/BETA-NOTES.md
