@@ -4,6 +4,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 
 import android.graphics.Bitmap
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.Canvas
@@ -59,7 +60,10 @@ internal fun OfflineScreen(
         val label = stringResource(if (original) R.string.compare_before else R.string.compare_after)
         PhotoWorkspace(fullscreen, setFullscreen, scale, selectScale, image = { viewport ->
             OfflineResultImage(result, original, label, viewport, scale, anchor, moveAnchor)
-        }, compare = {
+        }, zoomTarget = PhotoZoomTarget(result.zoomSize(original), anchor, moveAnchor),
+            toolTitle = if (result.savedDraft == null && draft != null) {
+            if (removal) R.string.removal_title else R.string.ai_enhance
+        } else null, compare = {
             if (result.original != null) {
                 val comparison = if (original) R.string.compare_after else R.string.compare_before
                 AtelierAction(ActionIcon.Compare, comparison, selected = original) { showOriginal = !original }
@@ -103,6 +107,9 @@ internal fun OfflineScreen(
     }
 }
 
+internal fun OfflineResult.zoomSize(original: Boolean): IntSize =
+    if (original) IntSize(inputWidth, inputHeight) else IntSize(width, height)
+
 @Composable
 internal fun OfflineResultImage(
     result: OfflineResult, original: Boolean, label: String, viewport: Modifier,
@@ -131,7 +138,7 @@ internal fun OfflineResultImage(
     } else {
         Image(
             (if (original) result.original ?: result.enhanced else result.enhanced).asImageBitmap(),
-            label, viewport, contentScale = ContentScale.Fit,
+            label, viewport, contentScale = photoFit(result.zoomSize(original)),
         )
     }
 }
@@ -195,6 +202,7 @@ private fun UpscaleControls(
         }
     }
     val label = stringResource(R.string.edited)
+    val upscale = if (removal) null else rememberUpscaleOptions(studio, draft, retry, onModel, moveAnchor)
     PhotoWorkspace(fullscreen, setFullscreen, scale, selectScale, image = { viewport ->
         val image = region
         if (scale != PhotoScale.FIT && image != null) {
@@ -209,7 +217,8 @@ private fun UpscaleControls(
                     val bitmap = preview
                     val imageGeometry = geometry
                     if (bitmap != null) {
-                        Image(bitmap.asImageBitmap(), label, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        val fit = image?.let { photoFit(IntSize(it.width, it.height)) } ?: ContentScale.Fit
+                        Image(bitmap.asImageBitmap(), label, Modifier.fillMaxSize(), contentScale = fit)
                         if (imageGeometry != null) mask {
                             fitMaskWindow(it, IntSize(bitmap.width, bitmap.height), imageGeometry)
                         }
@@ -217,15 +226,18 @@ private fun UpscaleControls(
                 }
             }
         }
-    }, compare = {
+    }, zoomTarget = region?.let { PhotoZoomTarget(IntSize(it.width, it.height), anchor, moveAnchor) },
+        toolTitle = if (removal) R.string.removal_title else R.string.ai_enhance, compare = {
         if (sampleEnabled && scale != PhotoScale.FIT) {
             AtelierAction(ActionIcon.Pan, R.string.mask_pan, selected = panSample) { panSample = !panSample }
         }
     }, footer = {
-        if (studio.busy) AtelierAction(ActionIcon.Close, R.string.cancel, onClick = studio::cancelOffline)
+        if (!studio.busy) upscale?.footer?.invoke()
+        else if (removal) AtelierAction(ActionIcon.Close, R.string.cancel, onClick = studio::cancelOffline)
     }) {
-        if (!removal) Text(stringResource(R.string.ai_enhance), style = MaterialTheme.typography.titleLarge)
-        if (studio.busy) {
+        if (studio.busy && !removal) {
+            UpscaleProgress(studio)
+        } else if (studio.busy) {
             val progress = studio.offlineProgress
             if (progress == null || progress.second == 0) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -307,7 +319,7 @@ private fun UpscaleControls(
             }
         }
         if (!removal) {
-            UpscaleOptions(studio, draft, retry, onModel = onModel)
+            upscale?.controls?.invoke()
         }
     }
 }
@@ -316,10 +328,10 @@ private const val CUSTOM_UPSCALE = "custom"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun UpscaleOptions(
+internal fun rememberUpscaleOptions(
     studio: StudioViewModel, draft: Draft, retry: UpscaleActivity? = null,
-    visible: Boolean = true, onModel: () -> Unit,
-) {
+    onModel: () -> Unit, moveAnchor: (Offset) -> Unit,
+): UpscaleOptions {
     val input by key(draft) {
         produceState<UpscaleSize?>(null) {
             value = imageOrNull {
@@ -329,13 +341,9 @@ internal fun UpscaleOptions(
         }
     }
     val source = input
-    if (source == null) {
-        if (!studio.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        return
-    }
+    if (source == null) return UpscaleOptions({ LinearProgressIndicator(Modifier.fillMaxWidth()) })
     if (source.width <= 0 || source.height <= 0) {
-        Text(stringResource(R.string.preview_unavailable))
-        return
+        return UpscaleOptions({ Text(stringResource(R.string.preview_unavailable)) })
     }
     val previous = retry?.upscaleOutput
     val initialChoice = when {
@@ -343,14 +351,16 @@ internal fun UpscaleOptions(
         retry != null -> DEFAULT_UPSCALE
         else -> studio.lastUpscaleChoice
     }
-    val defaultSize = previous ?: source.scaled(DEFAULT_UPSCALE.toDouble())
+    val defaultSize = previous ?: source.scaled((initialChoice.toDoubleOrNull() ?: DEFAULT_UPSCALE.toDouble()))
     var choice by rememberSaveable(draft.id, retry?.startedAt, source) { mutableStateOf(initialChoice) }
     var width by rememberSaveable(draft.id, retry?.startedAt, source) { mutableStateOf(defaultSize.width.toString()) }
     var height by rememberSaveable(draft.id, retry?.startedAt, source) { mutableStateOf(defaultSize.height.toString()) }
     var lock by rememberSaveable(draft.id, retry?.startedAt, source) {
         mutableStateOf(previous == null || source.scaled(defaultSize.width.toDouble() / source.width).height == defaultSize.height)
     }
-    if (studio.busy || !visible) return
+    val primary = listOf("1.5", "2", "3", "4")
+    var more by rememberSaveable(draft.id) { mutableStateOf(choice !in primary) }
+    var preview by remember { mutableStateOf(false) }
 
     fun updateWidth(text: String) {
         width = text
@@ -365,73 +375,139 @@ internal fun UpscaleOptions(
         studio.rememberUpscaleChoice(value)
     }
 
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        upscalePresets.forEach { factor ->
-            val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
-            val label = java.text.NumberFormat.getNumberInstance(locale).format(factor.toDouble())
-            FilterChip(choice == factor, { choose(factor) }, label = { Text(stringResource(R.string.upscale_factor, label)) },
-                enabled = studio.modelOperation == null)
-        }
-        FilterChip(choice == CUSTOM_UPSCALE, { choose(CUSTOM_UPSCALE) },
-            label = { Text(stringResource(R.string.upscale_custom)) }, enabled = studio.modelOperation == null)
-    }
     val target = if (choice == CUSTOM_UPSCALE) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(width, { if (it.length <= 6 && it.all(Char::isDigit)) updateWidth(it) },
-                Modifier.weight(1f), label = { Text(stringResource(R.string.upscale_width)) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                enabled = studio.modelOperation == null)
-            OutlinedTextField(height, { if (it.length <= 6 && it.all(Char::isDigit)) updateHeight(it) },
-                Modifier.weight(1f), label = { Text(stringResource(R.string.upscale_height)) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                enabled = studio.modelOperation == null)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val label = stringResource(R.string.upscale_lock_ratio)
-            Switch(lock, {
-                lock = it
-                if (it) updateWidth(width)
-            }, modifier = Modifier.semantics { contentDescription = label }, enabled = studio.modelOperation == null)
-            Text(label)
-        }
         UpscaleSize(width.toIntOrNull() ?: 0, height.toIntOrNull() ?: 0)
     } else source.scaled(choice.toDoubleOrNull() ?: DEFAULT_UPSCALE.toDouble())
+    val valid = target.validFor(source)
+    val model = target.modelFor(source).takeIf { valid }
+    val installed = model != null && studio.modelStatus(model).ready
+    val downloadRequest = remember(model) { mutableStateOf(false) }
+    val evaluated by key(source, target, studio.modelOperation, studio.busy) {
+        produceState<UpscaleCheck?>(null) {
+            if (valid && !studio.busy && studio.modelOperation == null) value = studio.checkUpscale(source, target)
+        }
+    }
+    val assessment = evaluated
+    val plan = assessment?.plan?.takeIf { it.error == null }
+    return UpscaleOptions(controls = controls@{
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
+        fun localized(factor: String) = java.text.NumberFormat.getNumberInstance(locale).format(factor.toDouble())
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            primary.forEach { factor ->
+                FilterChip(choice == factor, { choose(factor) }, label = {
+                    Text(stringResource(R.string.upscale_factor, localized(factor)))
+                }, enabled = studio.modelOperation == null)
+            }
+            FilterChip(more || choice !in primary, { more = !more }, label = {
+                Text(stringResource(R.string.upscale_more))
+            })
+        }
+        if (more) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            upscalePresets.filterNot { it in primary }.forEach { factor ->
+                FilterChip(choice == factor, { choose(factor) }, label = {
+                    Text(stringResource(R.string.upscale_factor, localized(factor)))
+                }, enabled = studio.modelOperation == null)
+            }
+            FilterChip(choice == CUSTOM_UPSCALE, { choose(CUSTOM_UPSCALE) },
+                label = { Text(stringResource(R.string.upscale_custom)) }, enabled = studio.modelOperation == null)
+        }
+        if (choice == CUSTOM_UPSCALE) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(width, { if (it.length <= 6 && it.all(Char::isDigit)) updateWidth(it) },
+                    Modifier.weight(1f), label = { Text(stringResource(R.string.upscale_width)) },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    enabled = studio.modelOperation == null)
+                OutlinedTextField(height, { if (it.length <= 6 && it.all(Char::isDigit)) updateHeight(it) },
+                    Modifier.weight(1f), label = { Text(stringResource(R.string.upscale_height)) },
+                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    enabled = studio.modelOperation == null)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val label = stringResource(R.string.upscale_lock_ratio)
+                Switch(lock, {
+                    lock = it
+                    if (it) updateWidth(width)
+                }, modifier = Modifier.semantics { contentDescription = label }, enabled = studio.modelOperation == null)
+                Text(label)
+            }
+        }
+        if (model == null) {
+            Text(stringResource(R.string.upscale_custom_range), color = MaterialTheme.colorScheme.error)
+            return@controls
+        }
+        val mp = java.text.NumberFormat.getNumberInstance(locale).apply {
+            maximumFractionDigits = 1
+            minimumFractionDigits = 1
+        }.format(target.width.toLong() * target.height / 1_000_000.0)
+        Text(stringResource(R.string.upscale_output_summary, source.width, source.height, target.width, target.height, mp))
+        Text(stringResource(R.string.upscale_model_used, stringResource(model.title)),
+            style = MaterialTheme.typography.bodySmall)
+        if (target.width > source.width * 4L || target.height > source.height * 4L) {
+            Text(stringResource(R.string.upscale_above_native), style = MaterialTheme.typography.bodySmall)
+        }
+        assessment?.plan?.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        assessment?.suggestedFactor?.let { factor ->
+            TextButton(onClick = { choose(factor) }) { Text(stringResource(R.string.upscale_use_suggestion, localized(factor))) }
+        }
+        if (!installed || studio.activeModel == model) {
+            key(model) { ModelControls(studio, model, downloadRequest) }
+        } else {
+            AtelierAction(ActionIcon.Info, R.string.model_info, onClick = onModel)
+        }
+        if (preview && plan != null && installed) {
+            UpscalePreviewDialog(studio, draft, plan, moveAnchor) { preview = false }
+        }
+    }, footer = {
+        if (model != null && !installed) {
+            FilledTonalButton(enabled = studio.modelOperation == null, onClick = { downloadRequest.value = true }) {
+                Text(stringResource(R.string.upscale_download_model))
+            }
+        } else {
+            TextButton(enabled = plan != null && installed, onClick = { preview = true }) {
+                Text(stringResource(R.string.upscale_preview))
+            }
+            FilledTonalButton(enabled = plan != null && installed,
+                onClick = { plan?.let { studio.enhanceOffline(draft, upscale = it) } }) {
+                Text(stringResource(R.string.upscale_run))
+            }
+        }
+    })
+}
 
-    if (!target.validFor(source)) {
-        Text(stringResource(R.string.upscale_custom_range), color = MaterialTheme.colorScheme.error)
-        return
-    }
-    Text(stringResource(R.string.offline_planned_dimensions, source.width, source.height, target.width, target.height))
-    val model = target.modelFor(source)
-    Text(stringResource(R.string.upscale_model_used, stringResource(model.title)))
-    if (target.width > source.width * 4L || target.height > source.height * 4L) {
-        Text(stringResource(R.string.upscale_above_native))
-    }
-    val plan by key(source, target, studio.modelOperation == null) {
-        produceState<UpscalePlan?>(null) { value = studio.upscalePlan(source, target) }
-    }
-    val readyPlan = plan
-    readyPlan?.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-    if (!studio.modelStatus(model).ready || studio.activeModel == model) {
-        key(model) { ModelControls(studio, model) }
-    } else {
-        AtelierAction(ActionIcon.Info, R.string.model_info, onClick = onModel)
-        AtelierAction(ActionIcon.Play, R.string.offline_start, emphasis = true,
-            enabled = readyPlan != null && readyPlan.error == null && studio.modelOperation == null,
-            onClick = { if (readyPlan != null) studio.enhanceOffline(draft, upscale = readyPlan) })
+internal class UpscaleOptions(
+    val controls: @Composable () -> Unit,
+    val footer: @Composable () -> Unit = {},
+)
+
+@Composable
+internal fun UpscaleProgress(studio: StudioViewModel) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            val progress = studio.offlineProgress
+            if (progress == null || progress.second == 0) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text(stringResource(R.string.offline_preparing))
+            } else {
+                LinearProgressIndicator(progress = { progress.first.toFloat() / progress.second },
+                    modifier = Modifier.fillMaxWidth())
+                Text(stringResource(R.string.offline_progress, progress.first, progress.second))
+            }
+        }
+        AtelierAction(ActionIcon.Close, R.string.cancel, onClick = studio::cancelOffline)
     }
 }
 
 @Composable
-private fun DonorOverlay(
+internal fun DonorOverlay(
     selected: DonorArea?, enabled: Boolean, window: (IntSize) -> MaskWindow, invalid: Boolean = false,
+    geometry: MaskGeometry? = null,
     update: (DonorArea) -> Unit,
 ) {
     var drag by remember { mutableStateOf<DonorArea?>(null) }
     val currentWindow by rememberUpdatedState(window)
     val currentUpdate by rememberUpdatedState(update)
     val label = stringResource(R.string.removal_donor_manual)
-    val pointer = if (enabled) Modifier.pointerInput(Unit) {
+    val pointer = if (enabled) Modifier.pointerInput(geometry) {
         var start = Offset.Zero
         detectDragGestures(onDragStart = { start = it; drag = null }, onDragCancel = { drag = null },
             onDragEnd = {
@@ -439,11 +515,15 @@ private fun DonorOverlay(
                 drag = null
             }) { change, _ ->
             change.consume()
-            val clip = currentWindow(size).clip
+            val viewport = currentWindow(size)
+            val clip = viewport.clip
             if (clip.contains(start) && clip.width > 0f && clip.height > 0f) {
                 val end = change.position
-                fun x(value: Float) = ((value - clip.left) / clip.width).coerceIn(0f, 1f)
-                fun y(value: Float) = ((value - clip.top) / clip.height).coerceIn(0f, 1f)
+                val origin = if (geometry == null) clip.topLeft else viewport.origin
+                val width = geometry?.let { it.width * viewport.scaleX } ?: clip.width
+                val height = geometry?.let { it.height * viewport.scaleY } ?: clip.height
+                fun x(value: Float) = ((value.coerceIn(clip.left, clip.right) - origin.x) / width).coerceIn(0f, 1f)
+                fun y(value: Float) = ((value.coerceIn(clip.top, clip.bottom) - origin.y) / height).coerceIn(0f, 1f)
                 drag = DonorArea(x(minOf(start.x, end.x)), y(minOf(start.y, end.y)),
                     x(maxOf(start.x, end.x)), y(maxOf(start.y, end.y)))
             }
@@ -452,12 +532,18 @@ private fun DonorOverlay(
     val outline = if (invalid && drag == null) MaterialTheme.colorScheme.error else Color(0xFF56D9F0)
     Canvas(Modifier.fillMaxSize().then(pointer).semantics { contentDescription = label }) {
         val area = (if (enabled) drag else null) ?: selected ?: return@Canvas
-        val clip = window(IntSize(size.width.toInt(), size.height.toInt())).clip
-        val topLeft = Offset(clip.left + area.left * clip.width, clip.top + area.top * clip.height)
-        val dimensions = androidx.compose.ui.geometry.Size((area.right - area.left) * clip.width,
-            (area.bottom - area.top) * clip.height)
-        drawRect(outline.copy(alpha = 0.25f), topLeft, dimensions)
-        drawRect(outline, topLeft, dimensions, style = Stroke(2.dp.toPx()))
+        val viewport = window(IntSize(size.width.toInt(), size.height.toInt()))
+        val clip = viewport.clip
+        val origin = if (geometry == null) clip.topLeft else viewport.origin
+        val width = geometry?.let { it.width * viewport.scaleX } ?: clip.width
+        val height = geometry?.let { it.height * viewport.scaleY } ?: clip.height
+        val topLeft = origin + Offset(area.left * width, area.top * height)
+        val dimensions = androidx.compose.ui.geometry.Size((area.right - area.left) * width,
+            (area.bottom - area.top) * height)
+        clipRect(clip.left, clip.top, clip.right, clip.bottom) {
+            drawRect(outline.copy(alpha = 0.25f), topLeft, dimensions)
+            drawRect(outline, topLeft, dimensions, style = Stroke(2.dp.toPx()))
+        }
     }
 }
 
@@ -468,18 +554,16 @@ internal fun ViewScale(scale: PhotoScale, select: (PhotoScale) -> Unit) {
         AtelierAction(ActionIcon.Fit, R.string.offline_fit, selected = scale == PhotoScale.FIT) {
             select(PhotoScale.FIT)
         }
-        AtelierAction(ActionIcon.Pixels, R.string.offline_actual_pixels, selected = scale == PhotoScale.ACTUAL) {
-            select(PhotoScale.ACTUAL)
-        }
-        AtelierAction(ActionIcon.PixelsDouble, R.string.offline_double_pixels, selected = scale == PhotoScale.DOUBLE) {
-            select(PhotoScale.DOUBLE)
-        }
+        FilterChip(selected = scale == PhotoScale.ACTUAL, onClick = { select(PhotoScale.ACTUAL) },
+            label = { Text(stringResource(R.string.photo_zoom_100)) })
+        FilterChip(selected = scale == PhotoScale.DOUBLE, onClick = { select(PhotoScale.DOUBLE) },
+            label = { Text(stringResource(R.string.photo_zoom_200)) })
     }
 }
 
 @Composable
 private fun PixelImage(
-    bitmap: Bitmap, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier, zoom: Int,
+    bitmap: Bitmap, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier, zoom: Float,
 ) {
     val image = remember(bitmap) { bitmap.asImageBitmap() }
     Canvas(modifier.pixelPan(bitmap.width, bitmap.height, anchor, move, zoom)
@@ -489,14 +573,15 @@ private fun PixelImage(
         if (x.length > 0 && y.length > 0) {
             val crop = IntSize(x.length, y.length)
             drawImage(image, IntOffset(x.source, y.source), crop, IntOffset(x.destination, y.destination),
-                IntSize(x.length * zoom, y.length * zoom), filterQuality = FilterQuality.None)
+                IntSize((x.length * zoom).roundToInt(), (y.length * zoom).roundToInt()),
+                filterQuality = FilterQuality.None)
         }
     }
 }
 
 @Composable
 internal fun RegionViewport(
-    image: RegionImage, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier, zoom: Int,
+    image: RegionImage, label: String, anchor: Offset, move: (Offset) -> Unit, modifier: Modifier, zoom: Float,
     pan: Boolean = true,
     preview: Bitmap? = null,
     overlay: (@Composable (PixelAxis, PixelAxis) -> Unit)? = null,
@@ -504,13 +589,14 @@ internal fun RegionViewport(
     var size by remember { mutableStateOf(IntSize.Zero) }
     val x = pixelAxis(image.width, size.width, anchor.x, zoom)
     val y = pixelAxis(image.height, size.height, anchor.y, zoom)
-    key(image, size, zoom) {
+    val previewOnly = zoom < 1f
+    key(image) {
         var region by remember { mutableStateOf<PixelRegion?>(null) }
         var failed by remember { mutableStateOf(false) }
-        val window = rememberUpdatedState(x to y)
+        val window = rememberUpdatedState(Triple(x, y, previewOnly))
         LaunchedEffect(Unit) {
-            snapshotFlow { window.value }.conflate().collect { (visibleX, visibleY) ->
-                if (visibleX.length <= 0 || visibleY.length <= 0) return@collect
+            snapshotFlow { window.value }.conflate().collect { (visibleX, visibleY, usePreview) ->
+                if (usePreview || visibleX.length <= 0 || visibleY.length <= 0) return@collect
                 val nearX = visibleX.padded(image.width, visibleX.length / 8)
                 val nearY = visibleY.padded(image.height, visibleY.length / 8)
                 if (region?.covers(nearX, nearY) == true) return@collect
@@ -523,7 +609,7 @@ internal fun RegionViewport(
             }
         }
         val gestures = if (pan) Modifier.pixelPan(image.width, image.height, anchor, move, zoom) else Modifier
-        val tile = region
+        val tile = region.takeUnless { previewOnly }
         val fallback = remember(preview) { preview?.asImageBitmap() }
         val bitmap = remember(tile) { tile?.bitmap?.asImageBitmap() }
         Box(modifier.onSizeChanged { size = it }.then(gestures)
@@ -542,17 +628,18 @@ internal fun RegionViewport(
                             }
                         }
                         if (bitmap != null && tile != null) {
-                            drawImage(bitmap, srcSize = IntSize(bitmap.width, bitmap.height),
-                                dstOffset = IntOffset(x.destination + (tile.x - x.source) * zoom,
-                                    y.destination + (tile.y - y.source) * zoom),
-                                dstSize = IntSize(bitmap.width * zoom, bitmap.height * zoom),
-                                filterQuality = FilterQuality.None)
+                            translate(left + (tile.x - x.source) * zoom, top + (tile.y - y.source) * zoom) {
+                                scale(zoom, zoom, pivot = Offset.Zero) {
+                                    drawImage(bitmap, srcSize = IntSize(bitmap.width, bitmap.height),
+                                        filterQuality = FilterQuality.None)
+                                }
+                            }
                         }
                     }
                 }
                 if (x.length > 0 && y.length > 0) overlay?.invoke(x, y)
             }
-            if (failed && tile?.covers(x, y) != true) {
+            if (!previewOnly && failed && tile?.covers(x, y) != true) {
                 Text(stringResource(R.string.offline_zoom_unavailable), color = Color.White)
             } else if (bitmap == null && fallback == null) {
                 CircularProgressIndicator()
@@ -567,29 +654,27 @@ private fun PixelRegion.covers(x: PixelAxis, y: PixelAxis): Boolean =
 
 @Composable
 private fun Modifier.pixelPan(
-    width: Int, height: Int, anchor: Offset, move: (Offset) -> Unit, zoom: Int,
+    width: Int, height: Int, anchor: Offset, move: (Offset) -> Unit, zoom: Float,
 ): Modifier {
     val currentAnchor by rememberUpdatedState(anchor)
     val currentMove by rememberUpdatedState(move)
-    return pointerInput(width, height, zoom) {
+    val currentZoom by rememberUpdatedState(zoom)
+    return pointerInput(width, height) {
         var position = Offset.Zero
         detectDragGestures(
             onDragStart = { position = currentAnchor },
         ) { change, amount ->
             change.consume()
+            val factor = currentZoom
             position = Offset(
-                panAxis(width, size.width / zoom, position.x, amount.x / zoom),
-                panAxis(height, size.height / zoom, position.y, amount.y / zoom),
+                zoomAnchorOnAxis(width, size.width, position.x, factor, factor,
+                    size.width / 2f, size.width / 2f + amount.x),
+                zoomAnchorOnAxis(height, size.height, position.y, factor, factor,
+                    size.height / 2f, size.height / 2f + amount.y),
             )
             currentMove(position)
         }
     }
-}
-
-private fun panAxis(image: Int, viewport: Int, anchor: Float, delta: Float): Float {
-    if (viewport >= image) return anchor
-    val edge = viewport / (2f * image)
-    return (anchor.coerceIn(edge, 1f - edge) - delta / image).coerceIn(edge, 1f - edge)
 }
 
 

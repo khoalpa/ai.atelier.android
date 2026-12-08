@@ -32,7 +32,9 @@ internal data class UpscaleActivity(
     val useEsrgan: Boolean = false,
     val connectPattern: Boolean = false,
     val upscaleOutput: UpscaleSize? = null,
+    val detailStrength: Float? = null,
 ) {
+    val textureRestoration get() = detailStrength != null || texture && connectPattern
     val legacyRemoval get() = removal && !highQuality
 }
 
@@ -49,9 +51,20 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var modelOperation by mutableStateOf<ModelOperation?>(null)
         private set
+    suspend fun removalSelection(bitmap: Bitmap, geometry: MaskGeometry, point: MaskPoint, protect: Boolean) =
+        withContext(Dispatchers.Default) {
+            val model = models.getValue(LocalModel.CROP_SUBJECT).installedFile() ?: throw MissingModel()
+            detectRemovalSelection(model, bitmap, geometry, point, protect) { coroutineContext.ensureActive() }
+        }
+
     suspend fun cropSubject(bitmap: Bitmap) = withContext(Dispatchers.IO) {
         val model = models.getValue(LocalModel.CROP_SUBJECT).installedFile() ?: throw MissingModel()
         CropSubject.detect(model, bitmap)
+    }
+
+    suspend fun suggestSkinEdges(bitmap: Bitmap, geometry: MaskGeometry) = withContext(Dispatchers.IO) {
+        val model = models.getValue(LocalModel.CROP_SUBJECT).installedFile() ?: throw MissingModel()
+        suggestSkinEdgeStrokes(CropSubject.analyze(model, bitmap), geometry)
     }
 
     fun modelStatus(model: LocalModel) = modelStatuses.getValue(model)
@@ -159,7 +172,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 row.optBoolean("connectPattern"),
                 row.optInt("outputWidth").takeIf { it > 0 }?.let { width ->
                     row.optInt("outputHeight").takeIf { it > 0 }?.let { UpscaleSize(width, it) }
-                })
+                }, detailStrength = row.optDouble("detailStrength").toFloat().takeIf { it in 0.1f..1f })
         }
     }.getOrDefault(emptyList())
 
@@ -181,7 +194,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 .put("elapsedMs", it.elapsedMs)
                 .put("texture", it.texture).put("textureMs", it.textureMs)
                 .put("useEsrgan", it.useEsrgan)
-                .put("connectPattern", it.connectPattern)
+                .put("connectPattern", it.connectPattern).put("detailStrength", it.detailStrength?.toDouble())
                 .put("outputWidth", it.upscaleOutput?.width).put("outputHeight", it.upscaleOutput?.height)
                 .put("result", it.resultId).put("edits", it.edits?.let(store::writeEdits))
                 .put("error", it.error?.let { resource -> getApplication<Application>().resources.getResourceEntryName(resource) }))
@@ -202,6 +215,21 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun upscalePlan(input: UpscaleSize, output: UpscaleSize) = withContext(Dispatchers.IO) {
         store.upscalePlan(input, output)
     }
+
+    suspend fun checkUpscale(input: UpscaleSize, output: UpscaleSize) = withContext(Dispatchers.IO) {
+        store.checkUpscale(input, output)
+    }
+
+    suspend fun upscalePreviewThumbnail(draft: Draft) = withContext(Dispatchers.IO) {
+        store.upscalePreviewThumbnail(draft)
+    }
+
+    suspend fun upscalePreview(draft: Draft, plan: UpscalePlan, center: androidx.compose.ui.geometry.Offset) =
+        withContext(Dispatchers.Default) {
+            val model = checkNotNull(models.getValue(plan.output.modelFor(plan.input)).installedFile())
+            val context = coroutineContext
+            store.upscalePreview(draft, plan, model, center) { context.ensureActive() }
+        }
 
     suspend fun patternSampleStatus(draft: Draft, donor: DonorArea, context: LamaContext): Int =
         withContext(Dispatchers.IO) {
@@ -231,8 +259,9 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         useEsrgan: Boolean = false,
         connectPattern: Boolean = false,
         upscale: UpscalePlan? = null,
+        detailStrength: Float? = null,
     ) {
-        val required = if (removal) LocalModel.LAMA else {
+        val required = if (detailStrength != null) LocalModel.ESRGAN else if (removal) LocalModel.LAMA else {
             val plan = requireNotNull(upscale)
             plan.error?.let { message = it; return }
             plan.output.modelFor(plan.input)
@@ -256,7 +285,8 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val time = maxOf(System.currentTimeMillis(), (activities.maxOfOrNull { it.startedAt } ?: 0) + 1)
         val activity = UpscaleActivity(time, draft.id, draft.name, quick = false, edits = draft.history.current,
             removal = removal, donor = donor, highQuality = removal, lamaContext = lamaContext, texture = texture,
-            useEsrgan = needsEsrgan, connectPattern = usePattern, upscaleOutput = upscale?.output)
+            useEsrgan = needsEsrgan, connectPattern = usePattern, upscaleOutput = upscale?.output,
+            detailStrength = detailStrength)
         record(activity)
         busy = true
         offlineJob = viewModelScope.launch {
@@ -272,7 +302,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
                         if (total > 0) Snapshot.withMutableSnapshot { offlineProgress = done to total }
                     }
                     if (removal) store.removeOffline(draft, output, donor.takeIf { texture || usePattern },
-                        model, lamaContext, texture, esrgan, usePattern, progress)
+                        model, lamaContext, texture, esrgan, usePattern, progress, detailStrength)
                     else store.enhanceOffline(draft, output, model, requireNotNull(upscale), progress)
                 }
                 offlineResult = candidate
@@ -308,7 +338,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun expandOffline(draft: Draft, expansion: Expansion) {
+    fun expandOffline(draft: Draft, expansion: Expansion, mirrored: Boolean = false) {
         if (busy || modelOperation != null) return
         val required = LocalModel.LAMA
         val model = models.getValue(required).installedFile()
@@ -317,7 +347,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
             message = R.string.model_lama_required
             return
         }
-        discardOffline()
+        val previous = offlineResult
         busy = true
         offlineJob = viewModelScope.launch {
             var file: java.io.File? = null
@@ -325,8 +355,9 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
                 offlineResult = withContext(Dispatchers.IO) {
                     val context = coroutineContext
                     val output = store.offlineFile().also { file = it }
-                    store.expandOffline(draft, output, model, expansion) { context.ensureActive() }
+                    store.expandOffline(draft, output, model, expansion, mirrored) { context.ensureActive() }
                 }
+                previous?.file?.delete()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: OfflineStorageLimit) {
@@ -340,7 +371,7 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 message = R.string.operation_failed
             } finally {
-                if (offlineResult == null) file?.delete()
+                if (offlineResult?.file != file) file?.delete()
                 busy = false
             }
         }
@@ -381,7 +412,10 @@ internal class StudioViewModel(app: Application) : AndroidViewModel(app) {
         val current = offlineResult ?: return@work
         val source = selected.takeIf { inline }
         val saved = current.savedDraft
-        val origin = current.origin?.let { if (source == null) it else it.copy(inlineEdit = true) }
+        val origin = current.origin?.let { if (source == null) it else it.copy(
+            inlineEdit = true,
+            edits = if (it.removalMethod == null) it.edits else source.history.current,
+        ) }
         val draft = saved ?: withContext(Dispatchers.IO) { store.importAi(current.file, origin) }
         if (saved == null) {
             drafts = listOf(draft) + drafts

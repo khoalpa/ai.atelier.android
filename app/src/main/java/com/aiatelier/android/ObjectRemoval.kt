@@ -47,6 +47,7 @@ internal enum class RemovalMethod(val label: Int) {
     LAMA_ESRGAN(R.string.removal_method_lama_esrgan),
     LAMA_ADAPTIVE_ESRGAN(R.string.removal_method_lama_adaptive_esrgan),
     LAMA_PATTERN(R.string.removal_method_lama_pattern),
+    ESRGAN_DETAIL(R.string.texture_detail),
     UNRECORDED(R.string.removal_method_unknown);
 
     companion object {
@@ -74,12 +75,12 @@ internal fun prepareRemoval(
     read: (PixelAxis, PixelAxis) -> PixelRegion, donor: DonorArea?,
     context: LamaContext, check: () -> Unit,
 ): PreparedRemoval {
-    val adaptive = context == LamaContext.ADAPTIVE
+    val adaptive = context != LamaContext.STANDARD
     val bounds = Rect()
     for (stroke in strokes) {
         if (stroke.erase) continue
         // Include enough unpainted background to find donors beyond the mask boundary.
-        val radius = stroke.diameter / 2f + if (adaptive) 1 else 112
+        val radius = (if (stroke.fill) 0f else stroke.diameter / 2f) + if (adaptive) 1 else 112
         for (point in stroke.points) {
             val p = geometry.toEdited(point)
             bounds.union(floor(p.x - radius).toInt(), floor(p.y - radius).toInt(),
@@ -109,7 +110,7 @@ internal fun prepareRemoval(
         if (right == 0) throw EmptySelection()
         val crop = adaptiveLamaCrop(
             CropBounds(left + bounds.left, top + bounds.top, right + bounds.left, bottom + bounds.top),
-            geometry.width, geometry.height,
+            geometry.width, geometry.height, wide = context == LamaContext.HIGH,
         ).let { crop -> Rect(crop.left, crop.top, crop.right, crop.bottom) }
         val count = maskPixelCount(crop.width(), crop.height())
         val croppedMask = BooleanArray(count)
@@ -144,7 +145,8 @@ internal fun prepareRemoval(
 internal fun removalPatch(
     geometry: MaskGeometry, strokes: List<MaskStroke>,
     read: (PixelAxis, PixelAxis) -> PixelRegion, donor: DonorArea?, model: java.io.File,
-    context: LamaContext, texture: Boolean, textureModel: java.io.File?, connectPattern: Boolean, check: () -> Unit,
+    context: LamaContext, texture: Boolean, textureModel: java.io.File?, connectPattern: Boolean,
+    detailStrength: Float? = null, check: () -> Unit,
 ): RemovalPatch {
     val prepared = prepareRemoval(geometry, strokes, read, donor, context, check)
     val bounds = prepared.bounds
@@ -152,8 +154,18 @@ internal fun removalPatch(
     val pixels = prepared.pixels
     val mask = prepared.mask
     val allowed = prepared.donor
-    val adaptive = context == LamaContext.ADAPTIVE
-    val pattern = if (connectPattern) prepared.pattern(check) else null
+    val adaptive = context != LamaContext.STANDARD
+    if (detailStrength != null) {
+        EsrganTexture.restore(model, pixels, mask, width, check, detailStrength = detailStrength)
+        return RemovalPatch(bounds, pixels, mask, RemovalMethod.ESRGAN_DETAIL, null)
+    }
+    val sampledTexture = texture && connectPattern
+    val pattern = when {
+        sampledTexture -> texturePattern(prepared, checkNotNull(donor).pixels(geometry.width, geometry.height), read, check)
+        connectPattern -> prepared.pattern(check)
+        else -> null
+    }
+    val original = if (sampledTexture) pixels.copyOf() else null
     var textureMs: Long? = null
     val method = run {
         if (mask.all { it }) throw RemovalAreaLimit()
@@ -165,6 +177,7 @@ internal fun removalPatch(
                 textureModel != null -> EsrganTexture.restore(textureModel, pixels, mask, width, check)
                 else -> restoreLamaTexture(pixels, mask, width, allowed, check)
             }
+            if (!restored && sampledTexture) throw InvalidPattern(PatternIssue.NO_MATCH)
             restored.also {
                 textureMs = android.os.SystemClock.elapsedRealtime() - start
             }
@@ -179,6 +192,7 @@ internal fun removalPatch(
             else -> RemovalMethod.LAMA
         }
     }
+    if (original != null) featherTexturePatch(pixels, original, mask, width, check)
     return RemovalPatch(bounds, pixels, mask, method, textureMs)
 }
 
@@ -199,6 +213,19 @@ internal fun rasterizeMask(
             paint.xfermode = if (stroke.erase) clear else null
             paint.strokeWidth = stroke.diameter
             var previous = geometry.toEdited(first)
+            if (stroke.fill) {
+                val path = android.graphics.Path().apply {
+                    moveTo(previous.x, previous.y)
+                    for (point in stroke.points.drop(1)) {
+                        val next = geometry.toEdited(point)
+                        lineTo(next.x, next.y)
+                    }
+                    close()
+                }
+                canvas.drawPath(path, paint)
+                check()
+                continue
+            }
             canvas.drawCircle(previous.x, previous.y, stroke.diameter / 2f, paint)
             for (point in stroke.points.drop(1)) {
                 val next = geometry.toEdited(point)
@@ -214,8 +241,10 @@ internal fun rasterizeMask(
     }
 }
 
+internal fun removalPixelLimit() = minOf(2_000_000L, Runtime.getRuntime().maxMemory() / 64)
+
 private fun maskPixelCount(width: Int, height: Int): Int {
     val count = width.toLong() * height
-    if (count > minOf(2_000_000L, Runtime.getRuntime().maxMemory() / 64)) throw RemovalAreaLimit()
+    if (count > removalPixelLimit()) throw RemovalAreaLimit()
     return count.toInt()
 }

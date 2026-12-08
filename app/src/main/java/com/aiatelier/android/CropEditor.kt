@@ -33,6 +33,7 @@ private enum class CropRatio(val label: String, val ratio: Float? = null) {
 @Composable
 internal fun CropEditor(
     bitmap: Bitmap?, width: Int, height: Int, initial: Edits, studio: StudioViewModel,
+    fullscreen: Boolean, setFullscreen: (Boolean) -> Unit,
     cancel: () -> Unit, apply: (Edits) -> Unit,
 ) {
     var edits by remember(initial) { mutableStateOf(initial) }
@@ -54,17 +55,35 @@ internal fun CropEditor(
         return Rect(left, top, left + w, top + h)
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-            if (bitmap == null) {
-                Text(stringResource(R.string.preview_unavailable))
-            } else {
-                Image(bitmap.asImageBitmap(), stringResource(R.string.crop),
-                    Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                CropOverlay(bitmap.width, bitmap.height, frame, normalized,
-                    1f / width, 1f / height, ::update)
+    PhotoWorkspace(
+        fullscreen, setFullscreen, PhotoScale.FIT, {},
+        showScale = false,
+        toolTitle = R.string.crop,
+        image = { viewport ->
+            Box(viewport, contentAlignment = Alignment.Center) {
+                if (bitmap == null) {
+                    Text(stringResource(R.string.preview_unavailable), color = Color.White)
+                } else {
+                    Image(bitmap.asImageBitmap(), stringResource(R.string.crop),
+                        Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    CropOverlay(bitmap.width, bitmap.height, frame, normalized,
+                        1f / width, 1f / height, ::update)
+                }
             }
-        }
+        },
+        footer = {
+            AtelierAction(ActionIcon.Refresh, R.string.crop_reset) {
+                edits = initial
+                ratio = CropRatio.Free
+                reversed = false
+            }
+            Spacer(Modifier.weight(1f))
+            AtelierAction(ActionIcon.Close, R.string.cancel, onClick = cancel)
+            LabeledPhotoAction(R.string.apply_edit, enabled = !studio.busy && bitmap != null) {
+                apply(edits)
+            }
+        },
+    ) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             CropRatio.entries.forEach { choice ->
@@ -92,18 +111,6 @@ internal fun CropEditor(
             }
             if (bitmap != null) CropSuggestion(bitmap, studio, normalized) { center, scale ->
                 update(fit(normalized ?: 1f, center, scale))
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            AtelierAction(ActionIcon.Refresh, R.string.crop_reset) {
-                edits = initial
-                ratio = CropRatio.Free
-                reversed = false
-            }
-            Spacer(Modifier.weight(1f))
-            AtelierAction(ActionIcon.Close, R.string.cancel, onClick = cancel)
-            AtelierAction(ActionIcon.Check, R.string.apply_edit, emphasis = true, enabled = !studio.busy && bitmap != null) {
-                apply(edits)
             }
         }
     }

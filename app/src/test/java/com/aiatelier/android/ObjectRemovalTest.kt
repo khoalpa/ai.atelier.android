@@ -7,6 +7,48 @@ import org.junit.Test
 
 class ObjectRemovalTest {
     @Test
+    fun textureStrengthScalesModelDetailOnlyInsideSelection() {
+        val width = 20
+        val mask = BooleanArray(width * width) { it % width in 3..16 && it / width in 3..16 }
+        val original = IntArray(mask.size) { 0xff404040.toInt() }
+        val residual = FloatArray(mask.size)
+        val center = 10 * width + 10
+        residual[center] = 16f
+        val light = original.copyOf()
+        val strong = original.copyOf()
+        assertTrue(blendEsrganDetail(light, mask, residual, width, detailStrength = 0.35f) {})
+        assertTrue(blendEsrganDetail(strong, mask, residual, width, detailStrength = 1f) {})
+        assertTrue((strong[center] and 255) > (light[center] and 255))
+        for (i in mask.indices) if (!mask[i]) assertEquals(original[i], strong[i])
+    }
+
+    @Test
+    fun sampleRepairSoftensOnlyInsideTheMask() {
+        val width = 16
+        val mask = BooleanArray(width * width) { it % width in 3..13 && it / width in 3..13 }
+        val original = IntArray(mask.size) { 0xff505050.toInt() }
+        val pixels = IntArray(mask.size) { if (mask[it]) 0xffa0a0a0.toInt() else original[it] }
+        featherTexturePatch(pixels, original, mask, width) {}
+        assertEquals(0xff606060.toInt(), pixels[width * 8 + 3])
+        assertEquals(0xffa0a0a0.toInt(), pixels[width * 8 + 8])
+        for (i in mask.indices) if (!mask[i]) assertEquals(original[i], pixels[i])
+    }
+
+    @Test
+    fun highQualityReadsMoreContextWhenItFitsTheMemoryLimit() {
+        val selection = CropBounds(0, 100, 160, 380)
+        val regular = adaptiveLamaCrop(selection, 1200, 900)
+        val wide = adaptiveLamaCrop(selection, 1200, 900, wide = true)
+        assertEquals(0, wide.left)
+        assertTrue(wide.right > regular.right)
+        assertTrue(wide.bottom > regular.bottom)
+        val large = CropBounds(100, 100, 1200, 1300)
+        assertEquals(adaptiveLamaCrop(large, 1800, 1900),
+            adaptiveLamaCrop(large, 1800, 1900, wide = true))
+    }
+
+
+    @Test
     fun oldRemovalMethodsAndRetryRoutingRemainRecognizable() {
         assertEquals(RemovalMethod.PATCHES, RemovalMethod.fromStored("PATCHES"))
         assertEquals(RemovalMethod.COLOR_FILL, RemovalMethod.fromStored("COLOR_FILL"))

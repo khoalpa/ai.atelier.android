@@ -16,6 +16,13 @@ Vào **Thư viện** để mở lại bản nháp hoặc ảnh trong tab **Kết
 3. Kiểm tra kích thước đầu vào, kích thước đầu ra và model hiển thị. Nếu thiếu model, dùng **Tải về** hoặc **Nhập tệp**.
 4. Chạy tác vụ, xem kết quả trước/sau ở **100%** rồi lưu thành bản nháp mới hoặc xuất ảnh.
 
+## Mở rộng ảnh
+
+1. Trong Studio, chọn **Mở rộng ảnh**. Kéo các điểm ở bốn cạnh khung hoặc chọn một cạnh rồi nhập số px hay phần trăm theo chiều tương ứng của ảnh gốc. Vùng caro cho biết phần nền sẽ được tạo.
+2. Chọn **Tự do**, **1:1**, **4:5**, **16:9** hoặc **9:16**. Tỷ lệ định sẵn mở rộng đối xứng theo mặc định. Bật **Dồn về cạnh đã chọn** nếu muốn thêm nền về phía đó và cạnh phù hợp với chiều cần mở rộng.
+3. Cài **Big LaMa** nếu cần, rồi chạm **Tạo vùng mở rộng**. Model xử lý trên điện thoại. Ứng dụng ghép lại vùng ảnh gốc ở độ phân giải đầy đủ.
+4. Dùng **So sánh** và mức **100%** để kiểm tra mép nối. Chỉnh lại khung rồi tạo tiếp nếu cần, hoặc chạm **Áp dụng** khi đã hài lòng.
+
 ## Xóa vật thể và tái tạo nền
 
 1. Trong Studio, mở **Xóa vật thể** và dùng cọ tô kín vật thể. Dùng tẩy để sửa vùng tô, rồi chạm **Xác nhận vùng**. Chạm **Dùng lại vùng vừa chọn** nếu muốn nạp vùng đã lưu trên cùng ảnh.

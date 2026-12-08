@@ -18,6 +18,8 @@ internal data class UpscaleSize(val width: Int, val height: Int) {
         LocalModel.ESRGAN_X2 else LocalModel.ESRGAN_X4
 }
 
+internal data class UpscaleCheck(val plan: UpscalePlan, val suggestedFactor: String?)
+
 internal data class UpscalePlan(val input: UpscaleSize, val output: UpscaleSize, val error: Int?)
 
 internal fun upscaleLimit(input: UpscaleSize, output: UpscaleSize, heapBytes: Long, freeBytes: Long): Int? {

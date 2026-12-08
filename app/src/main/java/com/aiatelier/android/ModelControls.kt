@@ -17,7 +17,10 @@ private enum class ModelConfirmation { DOWNLOAD, REMOVE }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ModelControls(studio: StudioViewModel, model: LocalModel = LocalModel.ESPCN) {
+internal fun ModelControls(
+    studio: StudioViewModel, model: LocalModel = LocalModel.ESPCN,
+    downloadRequest: MutableState<Boolean>? = null,
+) {
     var confirmation by rememberSaveable { mutableStateOf<ModelConfirmation?>(null) }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         it?.let { uri -> studio.importModel(model, uri) }
@@ -59,8 +62,10 @@ internal fun ModelControls(studio: StudioViewModel, model: LocalModel = LocalMod
                 Text(stringResource(it), color = MaterialTheme.colorScheme.error)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AtelierAction(ActionIcon.Download, if (modelStatus.partial) R.string.model_resume else R.string.model_download, emphasis = true,
-                    enabled = enabled, onClick = { confirmation = ModelConfirmation.DOWNLOAD })
+                if (downloadRequest == null) {
+                    AtelierAction(ActionIcon.Download, if (modelStatus.partial) R.string.model_resume else R.string.model_download,
+                        emphasis = true, enabled = enabled, onClick = { confirmation = ModelConfirmation.DOWNLOAD })
+                }
                 AtelierAction(ActionIcon.Folder, if (modelStatus.ready) R.string.model_reimport else R.string.model_import,
                     enabled = enabled, onClick = { import.launch(arrayOf("*/*")) })
                 if (modelStatus.ready) {
@@ -73,7 +78,12 @@ internal fun ModelControls(studio: StudioViewModel, model: LocalModel = LocalMod
             }
         }
     }
-    confirmation?.let { action ->
+    val requested = if (downloadRequest?.value == true) ModelConfirmation.DOWNLOAD else confirmation
+    requested?.let { action ->
+        val dismiss = {
+            confirmation = null
+            downloadRequest?.value = false
+        }
         val download = action == ModelConfirmation.DOWNLOAD
         val network = LocalContext.current.getSystemService(ConnectivityManager::class.java)
         val capabilities = network.getNetworkCapabilities(network.activeNetwork)
@@ -84,13 +94,13 @@ internal fun ModelControls(studio: StudioViewModel, model: LocalModel = LocalMod
             else -> R.string.model_other_network
         }
         val title = if (download) R.string.model_download else R.string.model_remove
-        AlertDialog(onDismissRequest = { confirmation = null }, title = { Text(stringResource(title)) },
+        AlertDialog(onDismissRequest = dismiss, title = { Text(stringResource(title)) },
             text = { Text(if (download) stringResource(R.string.model_download_details, size, stringResource(connection))
                 else stringResource(R.string.model_remove_details, stringResource(model.title))) },
             confirmButton = {
                 AtelierAction(if (download) ActionIcon.Check else ActionIcon.Trash, title, emphasis = true,
                     enabled = enabled && (!download || capabilities != null), onClick = {
-                    confirmation = null
+                    dismiss()
                     if (download) studio.downloadModel(model) else studio.removeModel(model)
                 })
             },

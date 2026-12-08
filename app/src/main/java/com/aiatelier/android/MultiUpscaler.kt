@@ -29,10 +29,10 @@ internal object MultiUpscaler {
     fun write(
         model: File, input: UpscaleSize, output: UpscaleSize, stream: OutputStream,
         read: (Int, Int, Int, Int) -> Bitmap, progress: (Int, Int) -> Unit,
+        factor: Int = if (output.modelFor(input) == LocalModel.ESRGAN_X2) 2 else 4,
     ) {
         val heap = Runtime.getRuntime().maxMemory()
         val core = core(heap)
-        val factor = if (output.modelFor(input) == LocalModel.ESRGAN_X2) 2 else 4
         val total = ((input.width + core - 1) / core) * ((input.height + core - 1) / core)
         val band = IntArray((bandBytes(input, output, heap) / Int.SIZE_BYTES).toInt())
         var complete = 0

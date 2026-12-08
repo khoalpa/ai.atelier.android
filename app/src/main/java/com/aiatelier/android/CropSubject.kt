@@ -27,7 +27,11 @@ internal object CropSubject {
         require(input.shape.contentEquals(inputShape) && output.shape.contentEquals(outputShape))
     }
 
-    fun detect(file: File, bitmap: Bitmap): Rect? {
+    fun detect(file: File, bitmap: Bitmap): Rect? = subjectBounds(analyze(file, bitmap).scores)
+
+    data class Mask(val side: Int, val scores: FloatArray, val pixels: IntArray)
+
+    fun analyze(file: File, bitmap: Bitmap): Mask {
         val resized = Bitmap.createScaledBitmap(bitmap, SIDE, SIDE, true)
         val pixels = IntArray(SIDE * SIDE)
         try {
@@ -53,7 +57,7 @@ internal object CropSubject {
                 session.run(mapOf(session.inputNames.single() to tensor), setOf(output)).use { results ->
                     val scores = FloatArray(pixels.size)
                     (results[0] as OnnxTensor).floatBuffer.get(scores)
-                    subjectBounds(scores)
+                    Mask(SIDE, scores, pixels)
                 }
             }
         }

@@ -19,6 +19,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -46,21 +48,74 @@ internal fun displayTime(time: Long): String {
 }
 
 @Composable
-internal fun StudioStart(studio: StudioViewModel, onImport: () -> Unit, onOpen: (Draft) -> Unit) {
+internal fun StudioStart(
+    studio: StudioViewModel,
+    onImport: () -> Unit,
+    onOpen: (Draft) -> Unit,
+    onViewAll: () -> Unit,
+) {
+    val editable = studio.drafts.filterNot { it.enhanced }
+    val latest = editable.firstOrNull()
+    val recent = editable.drop(1).take(4)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        AtelierAction(ActionIcon.ImportPhoto, R.string.import_photo, emphasis = true,
-            onClick = onImport, enabled = !studio.busy)
-        val recent = studio.drafts.firstOrNull { !it.enhanced }
-        if (recent == null) {
-            if (!studio.busy) Text(stringResource(R.string.empty_library))
+        Button(onClick = onImport, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            enabled = !studio.busy) {
+            Icon(ActionIcon.ImportPhoto.vector, contentDescription = null, Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.import_photo))
+        }
+        if (latest == null) {
+            if (!studio.busy) Text(stringResource(R.string.home_empty),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             Text(stringResource(R.string.continue_editing), style = MaterialTheme.typography.titleMedium)
-            ElevatedCard(onClick = { onOpen(recent) }, enabled = !studio.busy) {
-                DraftThumbnail(studio, recent, Modifier.fillMaxWidth().height(168.dp))
-                Text(draftTitle(recent), Modifier.padding(12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ElevatedCard(onClick = { onOpen(latest) }, modifier = Modifier.fillMaxWidth(), enabled = !studio.busy) {
+                Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    DraftThumbnail(studio, latest, Modifier.size(width = 72.dp, height = 96.dp)
+                        .clip(MaterialTheme.shapes.small), MaterialTheme.colorScheme.surfaceVariant)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HomeDraftName(draftTitle(latest))
+                        Text(stringResource(R.string.home_resume_hint), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
+        if (recent.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.home_recent_photos), Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onViewAll) { Text(stringResource(R.string.home_view_all)) }
+            }
+            recent.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    row.forEach { draft ->
+                        key(draft.id) {
+                            ElevatedCard(onClick = { onOpen(draft) }, modifier = Modifier.weight(1f),
+                                enabled = !studio.busy) {
+                                DraftThumbnail(studio, draft, Modifier.fillMaxWidth().height(96.dp),
+                                    MaterialTheme.colorScheme.surfaceVariant)
+                                Box(Modifier.fillMaxWidth().padding(8.dp)) { HomeDraftName(draftTitle(draft)) }
+                            }
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeDraftName(name: String) {
+    val dot = name.lastIndexOf('.')
+    val hasExtension = dot > 0 && name.length - dot in 2..8
+    Row {
+        Text(if (hasExtension) name.substring(0, dot) else name, Modifier.weight(1f, fill = false),
+            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (hasExtension) Text(name.substring(dot), style = MaterialTheme.typography.bodyMedium, maxLines = 1)
     }
 }
 
@@ -84,7 +139,11 @@ internal fun ActivityScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         (result ?: source)?.let { DraftThumbnail(studio, it, Modifier.size(56.dp)) }
                         Column(Modifier.weight(1f)) {
-                            Text(stringResource(if (item.removal) R.string.removal_title else R.string.ai_enhance),
+                            Text(stringResource(when {
+                                item.textureRestoration -> R.string.removal_restore_texture
+                                item.removal -> R.string.removal_title
+                                else -> R.string.ai_enhance
+                            }),
                                 style = MaterialTheme.typography.titleMedium)
                             item.upscaleOutput?.let { size ->
                                 Text(stringResource(R.string.pixel_dimensions, size.width, size.height),
@@ -134,11 +193,11 @@ internal fun ActivityScreen(
 }
 
 @Composable
-internal fun DraftThumbnail(studio: StudioViewModel, draft: Draft, modifier: Modifier) {
-    val bitmap by produceState<Bitmap?>(null, draft.id, draft.history.current) {
+internal fun DraftThumbnail(studio: StudioViewModel, draft: Draft, modifier: Modifier, background: Color = ViewportColor) {
+    val bitmap by key(draft.id, draft.history.current) { produceState<Bitmap?>(null) {
         value = imageOrNull { studio.editedThumbnail(draft) }
-    }
-    Box(modifier.background(ViewportColor), contentAlignment = Alignment.Center) {
+    } }
+    Box(modifier.background(background), contentAlignment = Alignment.Center) {
         bitmap?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
     }
 }

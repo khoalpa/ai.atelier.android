@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
@@ -18,7 +19,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntSize
 
 internal data class MaskPoint(val x: Float, val y: Float)
-internal data class MaskStroke(val diameter: Float, val erase: Boolean, val points: List<MaskPoint>)
+internal data class MaskStroke(val diameter: Float, val erase: Boolean, val points: List<MaskPoint>, val fill: Boolean = false)
 
 // Strokes are stored in EXIF-corrected source pixels, before Studio transforms.
 internal class MaskGeometry(width: Int, height: Int, private val edits: Edits) {
@@ -64,7 +65,11 @@ internal data class MaskWindow(val clip: Rect, val origin: Offset, val scaleX: F
 }
 
 internal fun fitMaskWindow(view: IntSize, preview: IntSize, geometry: MaskGeometry): MaskWindow {
-    val scale = minOf(view.width.toFloat() / preview.width, view.height.toFloat() / preview.height)
+    val scale = cappedPhotoFit(
+        Size(preview.width.toFloat(), preview.height.toFloat()),
+        Size(view.width.toFloat(), view.height.toFloat()),
+        IntSize(geometry.width, geometry.height),
+    )
     val width = preview.width * scale
     val height = preview.height * scale
     val origin = Offset((view.width - width) / 2f, (view.height - height) / 2f)
@@ -81,12 +86,16 @@ internal fun SelectionOverlay(
     erase: Boolean,
     diameter: Float,
     window: (IntSize) -> MaskWindow,
+    lasso: Boolean = false,
+    tap: ((MaskPoint) -> Unit)? = null,
+    tint: Color = Color(0xFFFF527A),
     onStroke: (MaskStroke) -> Unit,
 ) {
     val currentWindow by rememberUpdatedState(window)
+    val onTap by rememberUpdatedState(tap)
     val commit by rememberUpdatedState(onStroke)
     val points = remember { mutableStateListOf<MaskPoint>() }
-    val input = if (draw) Modifier.pointerInput(geometry, erase, diameter) {
+    val input = if (draw) Modifier.pointerInput(geometry, erase, diameter, lasso, tap != null) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val viewport = currentWindow(size)
@@ -101,12 +110,20 @@ internal fun SelectionOverlay(
             add(down.position)
             try {
                 while (true) {
-                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    val event = awaitPointerEvent()
+                    if (event.changes.count { it.pressed } > 1) break
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     if (change.isConsumed) break
                     add(change.position)
                     change.consume()
                     if (!change.pressed) {
-                        commit(MaskStroke(diameter, erase, points.toList()))
+                        if (onTap != null) {
+                            if ((change.position - down.position).getDistance() <= viewConfiguration.touchSlop) {
+                                onTap?.invoke(points.first())
+                            }
+                        } else if (!lasso || points.size >= 3) {
+                            commit(MaskStroke(diameter, erase, points.toList(), fill = lasso))
+                        }
                         break
                     }
                 }
@@ -126,7 +143,17 @@ internal fun SelectionOverlay(
                 if (stroke.points.isEmpty()) return
                 val width = stroke.diameter * minOf(viewport.scaleX, viewport.scaleY)
                 val blend = if (stroke.erase) BlendMode.Clear else BlendMode.SrcOver
-                val color = Color(0xFFFF527A)
+                val color = tint
+                if (stroke.fill && stroke.points.size >= 3) {
+                    val path = androidx.compose.ui.graphics.Path()
+                    stroke.points.forEachIndexed { index, point ->
+                        val p = viewport.toScreen(geometry.toEdited(point))
+                        if (index == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+                    }
+                    path.close()
+                    drawPath(path, color, blendMode = blend)
+                    return
+                }
                 var previous = viewport.toScreen(geometry.toEdited(stroke.points.first()))
                 drawCircle(color, width / 2f, previous, blendMode = blend)
                 for (point in stroke.points.drop(1)) {
@@ -136,7 +163,7 @@ internal fun SelectionOverlay(
                 }
             }
             strokes.forEach(::paint)
-            if (points.isNotEmpty()) paint(MaskStroke(diameter, erase, points))
+            if (tap == null && points.isNotEmpty()) paint(MaskStroke(diameter, erase, points, fill = lasso))
         }
     }
 }

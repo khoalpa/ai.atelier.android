@@ -13,7 +13,7 @@ internal object EsrganTexture {
     private const val SCALE = 4
     private const val CORE = 96
     private const val HALO = 20
-    const val DETAIL_CONTEXT = HALO + 2
+    const val DETAIL_CONTEXT = HALO + 4
 
     fun validate(model: File) = withSession(model) { session ->
         predict(session, FloatArray(3 * 16 * 16) { 0.5f }, 16, 16) { check(it.get(0).isFinite()) }
@@ -21,7 +21,7 @@ internal object EsrganTexture {
 
     fun restore(
         model: File, pixels: IntArray, selection: BooleanArray, width: Int, check: () -> Unit,
-        edgeStrength: Float? = null,
+        edgeStrength: Float? = null, detailStrength: Float? = null,
     ): Boolean {
         val height = pixels.size / width
         val residual = FloatArray(pixels.size)
@@ -71,7 +71,7 @@ internal object EsrganTexture {
                 }
             }
         }
-        return blendEsrganDetail(pixels, selection, residual, width, edgeStrength, check)
+        return blendEsrganDetail(pixels, selection, residual, width, edgeStrength, detailStrength, check)
     }
 
     private fun withSession(model: File, run: (OrtSession) -> Unit) {
@@ -98,10 +98,11 @@ internal object EsrganTexture {
 
 internal fun blendEsrganDetail(
     pixels: IntArray, selection: BooleanArray, residual: FloatArray, width: Int,
-    edgeStrength: Float? = null, check: () -> Unit,
+    edgeStrength: Float? = null, detailStrength: Float? = null, check: () -> Unit,
 ): Boolean {
     val height = pixels.size / width
     val offsets = intArrayOf(-2, 2, -2 * width, 2 * width)
+    val featherOffsets = intArrayOf(-4, 4, -4 * width, 4 * width)
     val deltas = ByteArray(pixels.size)
     var changed = false
     for (y in 2 until height - 2) {
@@ -117,13 +118,17 @@ internal fun blendEsrganDetail(
             val b = color and 255
             val edge = offsets.maxOf { abs(textureLuma(color) - textureLuma(pixels[i + it])) }
             val strength = if (edgeStrength == null) {
-                (1f - edge / 36f).coerceIn(0f, 1f) * 0.55f
+                (1f - edge / 36f).coerceIn(0f, 1f) * (detailStrength ?: 0.55f)
             } else {
                 ((edge - 4f) / 20f).coerceIn(0f, 1f) * edgeStrength
             }
             val detail = residual[i] - average
             if (!detail.isFinite()) continue
-            val delta = (detail * strength).roundToInt().coerceIn(-12, 12)
+            val feather = if (edgeStrength == null && detailStrength == null) 1f else featherOffsets.count { offset ->
+                val neighbor = i + offset
+                neighbor in selection.indices && (neighbor % width - x).let { abs(it) <= 4 } && selection[neighbor]
+            } / featherOffsets.size.toFloat()
+            val delta = (detail * strength * feather).roundToInt().coerceIn(-12, 12)
                 .coerceIn(-minOf(r, g, b), 255 - maxOf(r, g, b))
             if (delta == 0) continue
             deltas[i] = delta.toByte()

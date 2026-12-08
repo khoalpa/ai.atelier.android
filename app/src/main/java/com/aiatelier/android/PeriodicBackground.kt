@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 internal enum class PatternIssue(val label: Int) {
+    NO_MATCH(R.string.texture_sample_no_match),
     TOO_SMALL(R.string.removal_pattern_small),
     OVERLAP(R.string.removal_pattern_overlap),
     TRANSPARENT(R.string.removal_pattern_transparent),

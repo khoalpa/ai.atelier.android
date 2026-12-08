@@ -152,6 +152,57 @@ internal class StudioStore(private val context: Context) {
         UpscalePlan(input, output, upscaleLimit(input, output,
             Runtime.getRuntime().maxMemory(), offlineDirectory().usableSpace))
 
+    fun checkUpscale(input: UpscaleSize, output: UpscaleSize): UpscaleCheck {
+        val heap = Runtime.getRuntime().maxMemory()
+        val free = offlineDirectory().usableSpace
+        val error = upscaleLimit(input, output, heap, free)
+        val suggestion = if (error == null) null else upscalePresets.asReversed().firstOrNull {
+            val candidate = input.scaled(it.toDouble())
+            candidate != output && candidate.width <= output.width && candidate.height <= output.height &&
+                upscaleLimit(input, candidate, heap, free) == null
+        }
+        return UpscaleCheck(UpscalePlan(input, output, error), suggestion)
+    }
+
+    fun upscalePreviewThumbnail(draft: Draft) = editedPreview(draft)
+
+    fun upscalePreview(draft: Draft, plan: UpscalePlan, model: File, center: androidx.compose.ui.geometry.Offset,
+        check: () -> Unit,
+    ): UpscalePreview {
+        val full = regionImage(draft, draft.history.current)
+        if (UpscaleSize(full.width, full.height) != plan.input) throw ImageLimit()
+        val sample = UpscaleSize(minOf(full.width, UPSCALE_SAMPLE_EDGE), minOf(full.height, UPSCALE_SAMPLE_EDGE))
+        val left = sampleOffset(center.x, full.width, sample.width)
+        val top = sampleOffset(center.y, full.height, sample.height)
+        val target = UpscaleSize(
+            (sample.width * plan.output.width.toDouble() / full.width).roundToInt(),
+            (sample.height * plan.output.height.toDouble() / full.height).roundToInt(),
+        )
+        val factor = if (plan.output.modelFor(plan.input) == LocalModel.ESRGAN_X2) 2 else 4
+        val file = offlineFile()
+        try {
+            return full.withReader { read ->
+                file.outputStream().buffered().use { out ->
+                    MultiUpscaler.write(model, sample, target, out, { x, y, w, h ->
+                        read(PixelAxis(left + x, 0, w), PixelAxis(top + y, 0, h)).bitmap
+                    }, { _, _ -> check() }, factor)
+                }
+                check()
+                val enhanced = decodeFile(file, 1024, 1_048_576).bitmap
+                try {
+                    UpscalePreview(read(PixelAxis(left, 0, sample.width), PixelAxis(top, 0, sample.height)).bitmap,
+                        enhanced, androidx.compose.ui.geometry.Offset(
+                            (left + sample.width / 2f) / full.width, (top + sample.height / 2f) / full.height))
+                } catch (error: Throwable) {
+                    enhanced.recycle()
+                    throw error
+                }
+            }
+        } finally {
+            file.delete()
+        }
+    }
+
     private fun quickInput(draft: Draft): Bitmap {
         val source = decode(draft, 2048, minOf(1_000_000L, Runtime.getRuntime().maxMemory() / 100)).bitmap
         var edited: Bitmap? = null
@@ -162,18 +213,20 @@ internal class StudioStore(private val context: Context) {
         }
     }
 
-    fun expandOffline(draft: Draft, file: File, model: File, expansion: Expansion, check: () -> Unit): OfflineResult {
+    fun expandOffline(
+        draft: Draft, file: File, model: File, expansion: Expansion, mirrored: Boolean, check: () -> Unit,
+    ): OfflineResult {
         val edits = draft.history.current
         val source = regionImage(draft, edits)
-        val output = expansion.output(source.width, source.height)
-        if (output.width > 32768 || output.height > 32768 ||
-            output.width.toLong() * output.height > 100_000_000L) throw ImageLimit()
+        val input = UpscaleSize(source.width, source.height)
+        if (!expansion.hasExtension || !expansion.fits(input)) throw ImageLimit()
+        val output = expansion.output(input)
         if (file.parentFile!!.usableSpace < 4L * output.width * output.height + 16L * 1024 * 1024) {
             throw OfflineStorageLimit()
         }
         val preview = editedPreview(draft)
         try {
-            writeOutpainting(file, model, source, preview, expansion, check)
+            writeOutpainting(file, model, source, preview, expansion, mirrored, check)
             check()
             return OfflineResult(preview, decodeFile(file, 1200, 1_440_000).bitmap, file,
                 output.width, output.height, source.width, source.height, source,
@@ -224,6 +277,7 @@ internal class StudioStore(private val context: Context) {
     fun removeOffline(
         draft: Draft, file: File, donor: DonorArea?, model: File, context: LamaContext,
         texture: Boolean, textureModel: File?, connectPattern: Boolean, progress: (Int, Int) -> Unit,
+        detailStrength: Float? = null,
     ): OfflineResult {
         val started = android.os.SystemClock.elapsedRealtime()
         val edits = draft.history.current
@@ -238,7 +292,7 @@ internal class StudioStore(private val context: Context) {
         val bandHeight = (1_048_576 / width).coerceIn(1, 256)
         val total = (height + bandHeight - 1) / bandHeight
         val (method, textureMs) = image.withReader { read ->
-            val patch = removalPatch(geometry, edits.mask, read, donor, model, context, texture, textureModel, connectPattern) {
+            val patch = removalPatch(geometry, edits.mask, read, donor, model, context, texture, textureModel, connectPattern, detailStrength) {
                 progress(0, 0)
             }
             val band = IntArray(width * bandHeight)
@@ -531,7 +585,7 @@ internal class StudioStore(private val context: Context) {
     private fun writeMask(strokes: List<MaskStroke>) = JSONArray(strokes.map { stroke ->
         JSONArray(listOf(stroke.diameter, stroke.erase, JSONArray(stroke.points.map { point ->
             JSONArray(listOf(point.x, point.y))
-        })))
+        }), stroke.fill))
     })
 
     internal fun readEdits(row: JSONArray) = Edits(
@@ -564,7 +618,7 @@ internal class StudioStore(private val context: Context) {
                 MaskStroke(stroke.getDouble(0).toFloat(), stroke.getBoolean(1), List(points.length()) {
                     val point = points.getJSONArray(it)
                     MaskPoint(point.getDouble(0).toFloat(), point.getDouble(1).toFloat())
-                })
+                }, fill = stroke.optBoolean(3, false))
             }
         }.orEmpty()
 }
@@ -596,7 +650,7 @@ internal fun renderEdits(
                 stroke.copy(diameter = stroke.diameter * minOf(scaleX, scaleY),
                     points = stroke.points.map { MaskPoint(it.x * scaleX, it.y * scaleY) })
             }
-            applySkinEdge(output, 0, 0, geometry, effect.copy(strokes = scaled),
+            applySkinEdgeInBands(output, geometry, effect.copy(strokes = scaled),
                 skinEdgeModel ?: throw MissingModel(), check)
         }
     }

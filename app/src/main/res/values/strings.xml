@@ -1,7 +1,15 @@
 <resources>
+    <string name="editor_file_info">File information</string>
+    <string name="photo_zoom_100" translatable="false">100%</string>
+    <string name="photo_zoom_200" translatable="false">200%</string>
+    <string name="photo_zoom_percent" translatable="false">%1$d%%</string>
     <string name="app_name" translatable="false">AI Atelier</string>
-    <string name="studio">Studio</string>
-    <string name="library">Library</string>
+    <string name="studio">Home</string>
+    <string name="library">Photos</string>
+    <string name="home_empty">Choose a photo to start editing.</string>
+    <string name="home_resume_hint">Tap to continue editing</string>
+    <string name="home_recent_photos">Recent photos</string>
+    <string name="home_view_all">View all</string>
     <string name="import_photo">Open photo</string>
     <string name="empty_library">Import a photo to start editing.</string>
     <string name="recent_drafts">Recent drafts</string>
@@ -26,7 +34,7 @@
     <string name="flip">Flip</string>
     <string name="crop">Crop</string>
     <string name="color">Color</string>
-    <string name="export_photo">Export</string>
+    <string name="export_photo">Export photo</string>
     <string name="save_photo">Save</string>
     <string name="share">Share</string>
     <string name="export_reduced">This image will be resized to fit the device’s memory and the export size limit.</string>
@@ -64,7 +72,7 @@
     <string name="draft_options">Draft options</string>
     <string name="drafts">Drafts</string>
     <string name="results">Results</string>
-    <string name="activity">Activity</string>
+    <string name="activity">History</string>
     <string name="settings">Settings</string>
     <string name="models">Models</string>
     <string name="model_info">Model information</string>
@@ -182,7 +190,11 @@
     <string name="removal_options">Advanced options</string>
     <string name="removal_hide_options">Hide advanced options</string>
     <string name="skin_edge_title">Refine skin edges</string>
-    <string name="skin_edge_strength">Strength</string>
+    <string name="skin_edge_strength">Edge clarity</string>
+    <string name="skin_edge_detect">Suggest skin edges</string>
+    <string name="skin_edge_edit_selection">Edit selection</string>
+    <string name="skin_edge_detection_failed">Could not suggest edges. Try again or brush the area manually.</string>
+    <string name="skin_edge_no_suggestion">No skin edges suggested. Brush the area manually.</string>
     <string name="skin_edge_model_required">Install Real-ESRGAN to refine skin edges.</string>
     <string name="skin_edge_hint">Brush along the skin edge you want to refine.</string>
     <string name="skin_edge_before">Before</string>
@@ -219,7 +231,7 @@
     <string name="upscale_settings_summary">Real-ESRGAN 2× and 4×</string>
     <string name="export_full_size">Full size</string>
     <string name="export_smaller_size">Smaller size</string>
-    <string name="expand_title">AI Expand</string>
+    <string name="expand_title">Expand image</string>
     <string name="expand_left">Left</string>
     <string name="expand_right">Right</string>
     <string name="expand_top">Top</string>
@@ -258,5 +270,40 @@
     <string name="color_local">Adjust selected area</string>
     <string name="expand_pixels">Expansion (px)</string>
     <string name="ai_adjust_settings">Adjust settings</string>
+    <string name="upscale_more">More</string>
+    <string name="upscale_output_summary">%1$d × %2$d → %3$d × %4$d px · %5$s MP</string>
+    <string name="upscale_use_suggestion">Use %1$s×</string>
+    <string name="upscale_preview">Preview</string>
+    <string name="upscale_run">Upscale</string>
+    <string name="upscale_download_model">Download model</string>
+    <string name="upscale_save_copy">Save a copy</string>
+    <string name="upscale_sample_pick">Tap the photo to select an area to preview.</string>
+    <string name="upscale_sample_another">Choose another area</string>
+    <string name="expand_align_edge">To selected edge</string>
+    <string name="expand_free">Free</string>
+    <string name="expand_max_percent">Max %1$d%%</string>
+    <string name="expand_max_pixels">Max %1$d px</string>
+    <string name="expand_output_limit">Output limit: 32,768 px per side and 100 MP.</string>
+    <string name="expand_percent">Expansion (%)</string>
+    <string name="expand_regenerate">Generate again</string>
+    <string name="expand_dimensions">Source %1$d × %2$d px · Output %3$d × %4$d px</string>
+    <string name="removal_clear_protection">Clear protection</string>
+    <string name="removal_edit_mask">Edit removal area</string>
+    <string name="removal_lasso">Outline removal area</string>
+    <string name="removal_protect">Protect subject</string>
+    <string name="removal_protect_hint">Tap the subject to keep. Blue marks the protected area.</string>
+    <string name="removal_quality_high">High quality</string>
+    <string name="removal_tap">Select object by tap</string>
+    <string name="removal_tap_hint">Tap inside each object to remove.</string>
+    <string name="removal_tap_missed">Could not select an object here. Tap inside the object or use the brush or outline.</string>
+    <string name="texture_detail">Enhance detail</string>
+    <string name="texture_sample">Restore from sample</string>
+    <string name="texture_outline">Outline restoration area</string>
+    <string name="texture_strength">Strength</string>
+    <string name="texture_choose_sample">Choose texture sample</string>
+    <string name="texture_draw_sample">Drag a rectangle over intact, repeating texture.</string>
+    <string name="texture_sample_selected">The sample is marked in blue.</string>
+    <string name="texture_sample_hint">Select an intact area of the same pattern outside the repair area.</string>
+    <string name="texture_sample_no_match">This sample does not match the restored area. Choose another sample.</string>
 </resources>
 

@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
-import android.graphics.RectF
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -15,68 +14,85 @@ internal enum class ExpandEdge(val label: Int, val horizontal: Boolean, val lead
     BOTTOM(R.string.expand_bottom, false, false),
 }
 
-internal data class Expansion(val edge: ExpandEdge, val pixels: Int) {
-    fun output(width: Int, height: Int) = UpscaleSize(
-        width + if (edge.horizontal) pixels else 0,
-        height + if (edge.horizontal) 0 else pixels,
-    )
+internal data class Expansion(val left: Int = 0, val right: Int = 0, val top: Int = 0, val bottom: Int = 0) {
+    val hasExtension get() = left > 0 || right > 0 || top > 0 || bottom > 0
 
-    fun left() = if (edge == ExpandEdge.LEFT) pixels else 0
-    fun top() = if (edge == ExpandEdge.TOP) pixels else 0
+    fun output(input: UpscaleSize) = UpscaleSize(input.width + left + right, input.height + top + bottom)
+
+    operator fun get(edge: ExpandEdge): Int = when (edge) {
+        ExpandEdge.LEFT -> left
+        ExpandEdge.RIGHT -> right
+        ExpandEdge.TOP -> top
+        ExpandEdge.BOTTOM -> bottom
+    }
+
+    fun with(edge: ExpandEdge, amount: Int): Expansion = when (edge) {
+        ExpandEdge.LEFT -> copy(left = amount)
+        ExpandEdge.RIGHT -> copy(right = amount)
+        ExpandEdge.TOP -> copy(top = amount)
+        ExpandEdge.BOTTOM -> copy(bottom = amount)
+    }
+
+    fun fits(input: UpscaleSize): Boolean {
+        val (width, height) = output(input)
+        return width <= MAX_EXPANSION_SIDE && height <= MAX_EXPANSION_SIDE &&
+            width.toLong() * height <= MAX_EXPANSION_AREA &&
+            ExpandEdge.entries.all { this[it] in 0..expansionLimit(input, it) }
+    }
+}
+
+internal const val MAX_EXPANSION_SIDE = 32_768
+internal const val MAX_EXPANSION_AREA = 100_000_000L
+
+internal fun expansionLimit(input: UpscaleSize, edge: ExpandEdge): Int =
+    if (edge.horizontal) input.width else input.height
+
+internal fun ratioExpansion(input: UpscaleSize, w: Int, h: Int, side: ExpandEdge?): Expansion {
+    val (width, height) = input
+    val horizontal = width.toLong() * h < height.toLong() * w
+    val extra = if (horizontal) ((height.toLong() * w + h - 1) / h).toInt() - width
+        else ((width.toLong() * h + w - 1) / w).toInt() - height
+    val leading = when {
+        side == null || side.horizontal != horizontal -> extra / 2
+        side.leading -> extra
+        else -> 0
+    }
+    return if (horizontal) Expansion(left = leading, right = extra - leading)
+        else Expansion(top = leading, bottom = extra - leading)
 }
 
 internal fun writeOutpainting(
-    file: File, model: File, source: RegionImage, preview: Bitmap, expansion: Expansion, check: () -> Unit,
+    file: File, model: File, source: RegionImage, preview: Bitmap, expansion: Expansion,
+    mirrored: Boolean, check: () -> Unit,
 ) {
-    val (edge, pixels) = expansion
-    val axis = if (edge.horizontal) source.width else source.height
-    require(pixels in 1..axis / 4)
-    val size = expansion.output(source.width, source.height)
-    val along = if (edge.horizontal) preview.width else preview.height
-    val extra = (pixels.toDouble() * along / axis).roundToInt().coerceAtLeast(1)
-    val context = minOf(along, maxOf(extra * 2, along / 4))
-    val width = if (edge.horizontal) context + extra else preview.width
-    val height = if (edge.horizontal) preview.height else context + extra
-    val known = Rect(0, 0, preview.width, preview.height)
-    val target = Rect(0, 0, width, height)
-    val generated = Rect(0, 0, width, height)
-    if (edge.horizontal) {
-        if (edge.leading) {
-            known.right = context
-            target.left = extra
-            generated.right = extra
-        } else {
-            known.left = preview.width - context
-            target.right = context
-            generated.left = context
-        }
-    } else if (edge.leading) {
-        known.bottom = context
-        target.top = extra
-        generated.bottom = extra
-    } else {
-        known.top = preview.height - context
-        target.bottom = context
-        generated.top = context
-    }
-    val patch = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val size = expansion.output(UpscaleSize(source.width, source.height))
+    val factor = minOf(preview.width.toDouble() / source.width, preview.height.toDouble() / source.height,
+        1200.0 / maxOf(size.width, size.height))
+    val patchWidth = maxOf(3, (size.width * factor).roundToInt())
+    val patchHeight = maxOf(3, (size.height * factor).roundToInt())
+    val left = expansion.left
+    val top = expansion.top
+    val known = Rect(
+        if (left > 0) (left.toDouble() * patchWidth / size.width).roundToInt().coerceAtLeast(1) else 0,
+        if (top > 0) (top.toDouble() * patchHeight / size.height).roundToInt().coerceAtLeast(1) else 0,
+        patchWidth - if (expansion.right > 0) (expansion.right.toDouble() * patchWidth / size.width).roundToInt().coerceAtLeast(1) else 0,
+        patchHeight - if (expansion.bottom > 0) (expansion.bottom.toDouble() * patchHeight / size.height).roundToInt().coerceAtLeast(1) else 0,
+    )
+    if (mirrored) known.set(patchWidth - known.right, known.top, patchWidth - known.left, known.bottom)
+    val patch = Bitmap.createBitmap(patchWidth, patchHeight, Bitmap.Config.ARGB_8888)
     try {
         patch.eraseColor(android.graphics.Color.BLACK)
-        Canvas(patch).drawBitmap(preview, known, target, null)
-        val colors = IntArray(width * height)
-        patch.getPixels(colors, 0, width, 0, 0, width, height)
-        val mask = BooleanArray(colors.size) { !target.contains(it % width, it / width) }
-        LamaInpainting.fill(model, colors, mask, width, check)
-        patch.setPixels(colors, 0, width, 0, 0, width, height)
-        val left = expansion.left()
-        val top = expansion.top()
-        val strip = when (edge) {
-            ExpandEdge.LEFT -> RectF(0f, 0f, pixels.toFloat(), size.height.toFloat())
-            ExpandEdge.RIGHT -> RectF(source.width.toFloat(), 0f, size.width.toFloat(), size.height.toFloat())
-            ExpandEdge.TOP -> RectF(0f, 0f, size.width.toFloat(), pixels.toFloat())
-            ExpandEdge.BOTTOM -> RectF(0f, source.height.toFloat(), size.width.toFloat(), size.height.toFloat())
-        }
         val filter = Paint(Paint.FILTER_BITMAP_FLAG)
+        Canvas(patch).apply {
+            if (mirrored) scale(-1f, 1f, known.exactCenterX(), 0f)
+            drawBitmap(preview, null, known, filter)
+        }
+        val colors = IntArray(patchWidth * patchHeight)
+        patch.getPixels(colors, 0, patchWidth, 0, 0, patchWidth, patchHeight)
+        val mask = BooleanArray(colors.size) { !known.contains(it % patchWidth, it / patchWidth) }
+        LamaInpainting.fill(model, colors, mask, patchWidth, check)
+        patch.setPixels(colors, 0, patchWidth, 0, 0, patchWidth, patchHeight)
+        val frame = Rect(0, 0, size.width, size.height)
         file.outputStream().buffered().use { output ->
             source.withReader { read ->
                 writeUpscalePng(output, size.width, size.height) { row ->
@@ -91,7 +107,8 @@ internal fun writeOutpainting(
                             band.eraseColor(android.graphics.Color.TRANSPARENT)
                             canvas.save()
                             canvas.translate(0f, -y.toFloat())
-                            canvas.drawBitmap(patch, generated, strip, filter)
+                            if (mirrored) canvas.scale(-1f, 1f, frame.exactCenterX(), 0f)
+                            canvas.drawBitmap(patch, null, frame, filter)
                             canvas.restore()
                             val start = maxOf(top, y)
                             val end = minOf(top + source.height, y + count)
