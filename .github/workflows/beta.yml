@@ -1,4 +1,4 @@
-name: Prepare beta draft
+name: Prepare GitHub release draft
 
 on:
   workflow_dispatch:
@@ -63,7 +63,7 @@ jobs:
           version_code="$(sed -n "s/^package: .* versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")"
           version_name="$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" <<< "$badging")"
           test "$package" = com.aiatelier.android
-          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta(\.[0-9]+)?$ ]]
+          [[ "$version_name" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-beta(\.[0-9]+)?)?$ ]]
           [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
           BETA_TAG="v$version_name"
           mkdir -p dist
@@ -78,11 +78,16 @@ jobs:
             --arg sha256 "$(cut -d ' ' -f1 "$apk.sha256")" \
             '{versionName: $versionName, versionCode: $versionCode, apk: $apk, size: $size, sha256: $sha256}' \
             > dist/update.json
-      - name: Create GitHub prerelease draft
+      - name: Create GitHub release draft
         env:
           BETA_TAG: ${{ steps.beta.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          release_options=(--notes-file docs/RELEASE-NOTES.md)
+          if [[ "$BETA_TAG" == *-beta* ]]; then
+            release_options=(--prerelease --latest=false --notes-file docs/BETA-NOTES.md)
+          fi
           gh release create "$BETA_TAG" "dist/ai-atelier-$BETA_TAG.apk" "dist/ai-atelier-$BETA_TAG.apk.sha256" "dist/update.json" \
             --target "$GITHUB_SHA" --title "AI Atelier ${BETA_TAG#v}" \
-            --draft --prerelease --latest=false --notes-file docs/BETA-NOTES.md
+            --draft "${release_options[@]}"
