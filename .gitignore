@@ -7,3 +7,6 @@ local.properties
 *.jks
 *.keystore
 .m0-temp/
+/app/debug/
+/app/release/
+/app/google-services.json
